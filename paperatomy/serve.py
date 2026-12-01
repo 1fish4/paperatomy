@@ -405,8 +405,9 @@ class _State:
                 item["download_source"] = ""
             if item.get("access"):
                 access = item["access"]
+                browser_url = access["landing"] or next(iter(access["pdf_urls"]), "")
                 item["access"] = {"status": access["status"], "landing": access["landing"],
-                                  "direct_pdf": bool(access["pdf_urls"])}
+                                  "browser_url": browser_url, "direct_pdf": bool(access["pdf_urls"])}
         self.link_reading_reports(candidates)
         return {"reports": [dict(r) for r in rows], "total": total,
                 "page": page, "pages": pages,
@@ -1128,9 +1129,9 @@ class _Handler(BaseHTTPRequestHandler):
                     pdf = self.state.reading_pdf_path(item)
                     if pdf is None:
                         access = item.get("access") or {}
-                        blob, source = download_public_pdf(access.get("pdf_urls", []))
-                        pdf = self.state.save_upload(f"openalex-{identifier}.pdf", blob)
-                        store.record_pdf(identifier, pdf.name, source)
+                        landing = access.get("landing", "") if access.get("status") == "open" else ""
+                        blob, source = download_public_pdf(access.get("pdf_urls", []), landing)
+                        pdf = self._save_reading_pdf(identifier, blob, source)
                     result["file"] = pdf.name
                 finally:
                     lock.release()
@@ -1150,6 +1151,44 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": str(exc)}, 502)
         except (OSError, sqlite3.Error):
             self._json({"ok": False, "error": "无法读写本地文件或待读列表"}, 500)
+
+    def _save_reading_pdf(self, identifier: str, blob: bytes, source: str) -> Path:
+        pdf = self.state.save_upload(f"openalex-{identifier}.pdf", blob)
+        self.state.reading.record_pdf(identifier, pdf.name, source)
+        return pdf
+
+    def _import_reading_pdf(self, identifier: str) -> None:
+        origin = self.headers.get("Origin")
+        if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
+            self._json({"ok": False, "error": "请从本机待读列表导入 PDF"}, 403)
+            return
+        from .reading_pdf import verify_pdf
+
+        lock = self.state.reading_download
+        if not lock.acquire(blocking=False):
+            self._json({"ok": False, "error": "另一份 PDF 正在下载或导入，请稍后重试"}, 409)
+            return
+        try:
+            item = self.state.reading.get(identifier)
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= MAX_UPLOAD_BYTES:
+                raise ValueError("请选择不超过 120 MB 的 PDF")
+            blob = self.rfile.read(length)
+            if len(blob) != length:
+                raise ValueError("PDF 上传未完成，请重试")
+            verify_pdf(blob)
+            pdf = self.state.reading_pdf_path(item)
+            if pdf is None:
+                pdf = self._save_reading_pdf(item["id"], blob, "本机导入")
+            self._json({"ok": True, "file": pdf.name})
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except LookupError as exc:
+            self._json({"ok": False, "error": str(exc)}, 404)
+        except (OSError, sqlite3.Error):
+            self._json({"ok": False, "error": "无法保存 PDF，请检查工作目录和磁盘权限"}, 500)
+        finally:
+            lock.release()
 
     def _open_reading_pdf(self, identifier: str) -> None:
         if self.headers.get("Host") not in {f"127.0.0.1:{self.port}", f"localhost:{self.port}"} or not self._same_origin():
@@ -1789,6 +1828,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api/reading-action" and self.workbench:
             self._reading_action()
+            return
+
+        if path == "/api/reading-pdf" and self.workbench:
+            self._import_reading_pdf(params.get("work", ""))
             return
 
         if path == "/api/discovery-translation" and self.workbench:

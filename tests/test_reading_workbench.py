@@ -27,9 +27,11 @@ def workbench(tmp_path):
         def call(path, payload=None, request_origin=origin):
             connection = HTTPConnection("127.0.0.1", Handler.port, timeout=5)
             try:
+                raw = isinstance(payload, bytes)
                 connection.request("GET" if payload is None else "POST", path,
-                                   json.dumps(payload) if payload is not None else None,
-                                   {"Origin": request_origin, "Content-Type": "application/json"})
+                                   payload if raw or payload is None else json.dumps(payload),
+                                   {"Origin": request_origin,
+                                    "Content-Type": "application/pdf" if raw else "application/json"})
                 response = connection.getresponse()
                 body = response.read()
                 if response.getheader("Content-Type").startswith("application/json"):
@@ -87,7 +89,8 @@ def test_reading_status_and_pdf_reuse_the_same_work_across_collections(tmp_path,
         blob = document.tobytes()
     downloads = []
 
-    def download(urls):
+    def download(urls, landing):
+        assert landing == loc["landing_page_url"]
         downloads.extend(urls)
         return blob, "papers.example"
 
@@ -116,6 +119,16 @@ def test_reading_status_and_pdf_reuse_the_same_work_across_collections(tmp_path,
         (state.out_dir / "openalex-W123.json").write_text('{"paper_title":"Different title"}', encoding="utf-8")
         assert call("/api/reports")[1]["reading"][0]["matching_report"] == "openalex-W123.json"
 
+        state.reading.save({"id": "W456", "title": "Manually downloaded"}, "待读")
+        upload = "/api/reading-pdf?work=W456"
+        assert call(upload, blob, "https://other.example")[0] == 403
+        assert call(upload, b"<html>download page</html>")[0] == 400
+        assert call(upload)[0] == 404
+        assert call(upload, blob)[1]["file"] == "openalex-W456.pdf"
+        assert call(upload) == (200, blob)
+        assert state.reading.get("W456")["download_source"] == "本机导入"
+        assert state.tasks == {}
+
 
 def test_download_uses_only_open_locations_and_rejects_nonpublic_addresses(monkeypatch):
     closed = {"open_access": {"is_oa": False}, "locations": [
@@ -129,3 +142,34 @@ def test_download_uses_only_open_locations_and_rejects_nonpublic_addresses(monke
     ])
     with pytest.raises(reading_pdf.PDFUnavailable, match="非公开"):
         reading_pdf._public_addresses("publisher.example")
+
+
+def test_download_follows_pdf_declared_on_landing_page(monkeypatch):
+    landing = "https://publisher.example/article/a1"
+    bogus = "https://publisher.example/broken.pdf"
+    actual = "https://publisher.example/files/a1.pdf"
+    with fitz.open() as document:
+        document.new_page()
+        blob = document.tobytes()
+    calls = []
+
+    def fetch(url, deadline, referrer=""):
+        calls.append((url, referrer))
+        if url == bogus:
+            raise reading_pdf.PDFUnavailable("全文来源返回 HTTP 403")
+        if url == landing:
+            return False, b'<meta name="citation_pdf_url" content="/files/a1.pdf">', landing
+        assert url == actual
+        return True, blob, actual
+
+    monkeypatch.setattr(reading_pdf, "_fetch_candidate", fetch)
+    assert reading_pdf.download_public_pdf([bogus], landing) == (blob, "publisher.example")
+    assert calls == [(bogus, landing), (landing, landing), (actual, landing)]
+
+
+def test_login_page_download_failure_keeps_browser_import_as_fallback(monkeypatch):
+    landing = "https://publisher.example/article/a2"
+    monkeypatch.setattr(reading_pdf, "_fetch_candidate",
+                        lambda *args: (False, b'<a href="/login">Sign in</a>', landing))
+    with pytest.raises(reading_pdf.PDFUnavailable, match="导入已下载 PDF"):
+        reading_pdf.download_public_pdf([], landing)

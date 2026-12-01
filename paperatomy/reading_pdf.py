@@ -7,10 +7,12 @@ import ipaddress
 import socket
 import ssl
 import time
+from html.parser import HTMLParser
 from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BYTES = 40 * 1024 * 1024
 MAX_SOURCES = 3
+MAX_HTML_BYTES = 256 * 1024
 _REDIRECTS = {301, 302, 303, 307, 308}
 
 
@@ -101,7 +103,21 @@ def _open_https(host, deadline):
     raise PDFUnavailable("无法连接全文来源")
 
 
-def _download(url, deadline):
+class _PDFLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "meta" and (attrs.get("name") or "").lower() == "citation_pdf_url":
+            self.links.append(attrs.get("content"))
+        elif (tag == "link" and "alternate" in (attrs.get("rel") or "").lower().split()
+              and (attrs.get("type") or "").lower() == "application/pdf"):
+            self.links.append(attrs.get("href"))
+
+
+def _fetch_candidate(url, deadline, referrer=""):
     for _ in range(5):
         if not _web_url(url):
             raise PDFUnavailable("全文链接格式无效")
@@ -118,50 +134,90 @@ def _download(url, deadline):
         try:
             connection = _open_https(host, deadline)
             conn.sock = connection
-            conn.request("GET", path, headers={
+            headers = {
                 "User-Agent": "Paperatomy (open-source paper reader)",
-                "Accept": "application/pdf, application/octet-stream;q=0.9",
+                "Accept": "application/pdf, application/octet-stream;q=0.9, text/html;q=0.8",
                 "Accept-Encoding": "identity",
-            })
+            }
+            if _web_url(referrer) and urlsplit(referrer).hostname == parts.hostname:
+                referrer_path = quote(urlsplit(referrer).path or "/", safe="/%:@!$&'()*+,;=-._~")
+                headers["Referer"] = f"https://{host}{referrer_path}"
+            conn.request("GET", path, headers=headers)
             with conn.getresponse() as response:
                 if response.status in _REDIRECTS and response.getheader("Location"):
                     url = urljoin(url, response.getheader("Location"))
                     continue
                 if response.status != 200:
-                    raise PDFUnavailable("全文来源拒绝或无法提供 PDF")
-                if response.length is not None and response.length > MAX_BYTES:
+                    raise PDFUnavailable(f"全文来源返回 HTTP {response.status}")
+                mime = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+                content = bytearray(response.read(5))
+                is_pdf = content.startswith(b"%PDF-")
+                if not is_pdf and mime not in {"text/html", "application/xhtml+xml", ""}:
+                    raise PDFUnavailable("全文来源返回的内容不是 PDF")
+                limit = MAX_BYTES if is_pdf else MAX_HTML_BYTES
+                if is_pdf and response.length is not None and response.length + len(content) > limit:
                     raise PDFUnavailable("PDF 超过 40 MB 上限")
-                content = bytearray()
-                while True:
+                while is_pdf or len(content) < limit:
                     connection.settimeout(_remaining(deadline))
-                    data = response.read1(65536)
+                    remaining = 65536 if is_pdf else min(65536, limit - len(content))
+                    data = response.read1(remaining)
                     if not data:
                         break
                     content.extend(data)
-                    if len(content) >= 5 and not content.startswith(b"%PDF-"):
-                        raise PDFUnavailable("全文来源返回的内容不是 PDF")
-                    if len(content) > MAX_BYTES:
+                    if len(content) > limit:
                         raise PDFUnavailable("PDF 超过 40 MB 上限")
-                if response.length or not content.startswith(b"%PDF-"):
-                    raise PDFUnavailable("全文来源返回的内容不是 PDF")
-                return bytes(content), host
+                if is_pdf and response.length:
+                    raise PDFUnavailable("PDF 下载未完成")
+                return is_pdf, bytes(content), url
         finally:
             conn.close()
     raise PDFUnavailable("全文链接重定向次数过多")
 
 
-def download_public_pdf(urls):
-    if not urls:
-        raise PDFUnavailable("OpenAlex 未提供可直接下载的开放 PDF，可尝试打开全文页面。")
-    for url in urls[:MAX_SOURCES]:
-        try:
-            blob, host = _download(url, time.monotonic() + 14.0)
-            import fitz
+def verify_pdf(blob):
+    import fitz
 
-            with fitz.open(stream=blob, filetype="pdf") as doc:
-                if doc.page_count < 1:
-                    continue
-            return blob, host
-        except (OSError, ValueError, http.client.HTTPException, RuntimeError):
+    if not blob.startswith(b"%PDF-"):
+        raise ValueError("文件内容不是 PDF")
+    try:
+        with fitz.open(stream=blob, filetype="pdf") as doc:
+            if doc.page_count > 0:
+                return
+    except (ValueError, RuntimeError) as exc:
+        raise ValueError("无法打开 PDF，文件可能已损坏") from exc
+    raise ValueError("PDF 没有可读取的页面")
+
+
+def download_public_pdf(urls, landing=""):
+    candidates = list(dict.fromkeys([*urls[:MAX_SOURCES], *([landing] if landing else [])]))
+    if not candidates:
+        raise PDFUnavailable("OpenAlex 未提供可尝试的开放 PDF 来源。")
+    tried = set()
+    reasons = []
+    for first in candidates:
+        if first in tried:
             continue
-    raise PDFUnavailable("开放 PDF 链接暂未下载成功。来源可能限制自动下载、链接失效或文件超过 40 MB。")
+        tried.add(first)
+        deadline = time.monotonic() + 14.0
+        try:
+            is_pdf, content, final_url = _fetch_candidate(first, deadline, landing)
+            if not is_pdf:
+                page = _PDFLinks()
+                page.feed(content.decode("utf-8", errors="replace"))
+                links = (_web_url(urljoin(final_url, href.strip())) for href in page.links
+                         if isinstance(href, str) and 0 < len(href.strip()) <= 2500)
+                link = next((url for url in links if url and url not in tried), "")
+                if not link:
+                    raise PDFUnavailable("全文网页未标明公开 PDF 链接")
+                tried.add(link)
+                is_pdf, content, final_url = _fetch_candidate(link, deadline, final_url)
+                if not is_pdf:
+                    raise PDFUnavailable("网页提供的链接仍返回网页")
+            verify_pdf(content)
+            return content, urlsplit(final_url).hostname
+        except (PDFUnavailable, ValueError) as exc:
+            reasons.append(str(exc))
+        except (OSError, http.client.HTTPException):
+            reasons.append("无法连接来源或下载超时")
+    reason = "、".join(dict.fromkeys(reasons[:2]))
+    raise PDFUnavailable(f"{reason}。可在浏览器下载，然后点「导入已下载 PDF」。")

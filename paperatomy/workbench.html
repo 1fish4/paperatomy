@@ -1227,15 +1227,18 @@
         });
         actions.append(button);
       }
-      async function submit(actionName, extra, waiting, onSuccess) {
-        var controls = row.querySelectorAll("button, select");
+      function submit(actionName, extra, waiting, onSuccess) {
+        return perform("/api/reading-action", {
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(Object.assign({work: item.id, action: actionName}, extra))
+        }, waiting, onSuccess);
+      }
+      async function perform(path, options, waiting, onSuccess) {
+        var controls = row.querySelectorAll("button, select, input");
         controls.forEach(function (control) { control.disabled = true; });
         feedback.textContent = waiting;
         try {
-          var response = await fetch("/api/reading-action", {
-            method: "POST", headers: {"Content-Type": "application/json"},
-            body: JSON.stringify(Object.assign({work: item.id, action: actionName}, extra))
-          });
+          var response = await fetch(path, Object.assign({method: "POST"}, options));
           var data = await response.json();
           if (!response.ok || !data.ok) throw new Error(data.error || "操作未完成");
           feedback.textContent = "";
@@ -1255,15 +1258,17 @@
         " · " + [item.year, item.collection].filter(Boolean).join(" · "));
       var access = item.access;
       var accessText = access ? accessLabels[access.status] : "尚未检查开放获取状态";
-      if (access && access.status === "open" && !access.direct_pdf) accessText += " · 暂无直链 PDF";
+      if (access && access.status === "open" && !access.direct_pdf) {
+        accessText += access.landing ? " · 可尝试从全文页查找 PDF" : " · 暂无可用全文链接";
+      }
       if (access && access.direct_pdf && !item.local_pdf) accessText += " · 有 PDF 直链，待下载核验";
       if (item.local_pdf) accessText += " · PDF 已保存" + (item.download_source ? " · " + item.download_source : "");
       row.append(title, node("p", accessText));
       actions.append(status);
       action("check", access ? "重新检查开放获取" : "检查开放获取", "正在查询 OpenAlex 全文位置…");
-      if (access && access.landing) actions.append(link(access.landing, "打开全文来源", true));
+      if (access && access.browser_url) actions.append(link(access.browser_url, "打开全文来源", true));
+      var localUrl = "/api/reading-pdf?work=" + encodeURIComponent(item.id);
       if (item.local_pdf) {
-        var localUrl = "/api/reading-pdf?work=" + encodeURIComponent(item.id);
         actions.append(link(localUrl, "查看本地 PDF", true));
         var copy = link(localUrl, "另存 PDF");
         copy.download = item.local_pdf;
@@ -1275,8 +1280,28 @@
             showConfirm(data.detect || {}, state.pendingFile);
           });
         }
-      } else if (access && access.direct_pdf) {
-        action("download", "下载并保存 PDF", "正在下载并核验 PDF…");
+      } else {
+        if (access && (access.direct_pdf || (access.status === "open" && access.landing))) {
+          action("download", "下载并保存 PDF", "正在查找并核验公开 PDF…");
+        }
+        var picker = node("input");
+        picker.type = "file";
+        picker.accept = ".pdf,application/pdf";
+        picker.hidden = true;
+        var importPdf = node("button", "导入已下载 PDF");
+        importPdf.type = "button";
+        importPdf.addEventListener("click", function () { picker.click(); });
+        picker.addEventListener("change", function () {
+          var file = picker.files[0];
+          picker.value = "";
+          if (!file) return;
+          if (!/\.pdf$/i.test(file.name)) {
+            feedback.textContent = "请选择 PDF 文件。";
+            return;
+          }
+          perform(localUrl, {body: file}, "正在校验并保存 PDF…", loadReports);
+        });
+        actions.append(importPdf, picker);
       }
       if (item.matching_report) actions.append(link("/report?file=" + encodeURIComponent(item.matching_report),
         "打开本地报告"));
