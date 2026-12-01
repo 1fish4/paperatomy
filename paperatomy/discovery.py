@@ -14,6 +14,8 @@ from .refnet import OpenAlex
 BASE = "https://api.openalex.org/works"
 FIELDS = ("id,doi,display_name,publication_year,primary_location,abstract_inverted_index,"
           "referenced_works,related_works")
+ACCESS_FIELDS = FIELDS + ",open_access,best_oa_location,locations"
+READING_STATUS = ("unread", "reading", "read")
 
 
 def work_id(value) -> str:
@@ -38,12 +40,12 @@ def _summary(work: dict) -> dict:
     }
 
 
-def fetch_work(identifier: str, api=None) -> dict:
+def fetch_work(identifier: str, api=None, *, access=False) -> dict:
     identifier = work_id(identifier)
     if not identifier:
         raise ValueError("此论文缺少有效的 OpenAlex 标识")
     api = api or OpenAlex()
-    work = api._fetch(f"{BASE}/{identifier}?{urlencode({'select': FIELDS})}")
+    work = api._fetch(f"{BASE}/{identifier}?{urlencode({'select': ACCESS_FIELDS if access else FIELDS})}")
     if not work or work_id(work.get("id")) != identifier:
         raise LookupError("暂时无法读取此论文的 OpenAlex 记录")
     return work
@@ -99,6 +101,14 @@ class ReadingCandidates:
                     PRIMARY KEY (collection, work_id)
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS reading_work_state (
+                    work_id TEXT PRIMARY KEY,
+                    status TEXT NOT NULL DEFAULT 'unread',
+                    local_pdf TEXT NOT NULL DEFAULT '',
+                    download_source TEXT NOT NULL DEFAULT ''
+                )
+            """)
 
     def save(self, item: dict, collection: str) -> None:
         with closing(sqlite3.connect(self.db)) as conn, conn:
@@ -109,6 +119,48 @@ class ReadingCandidates:
 
     def list(self) -> list[dict]:
         with closing(sqlite3.connect(self.db)) as conn:
-            return [{**json.loads(payload), "collection": collection}
-                    for collection, payload in conn.execute(
-                        "SELECT collection, payload FROM reading_candidates ORDER BY rowid DESC")]
+            return [{**json.loads(payload), "collection": collection, "reading_status": status or "unread",
+                     "local_pdf": pdf or "", "download_source": source or ""}
+                    for collection, payload, status, pdf, source in conn.execute("""
+                        SELECT collection, payload, status, local_pdf, download_source
+                        FROM reading_candidates LEFT JOIN reading_work_state USING (work_id)
+                        ORDER BY reading_candidates.rowid DESC
+                    """)]
+
+    def get(self, identifier: str) -> dict:
+        identifier = work_id(identifier)
+        if not identifier:
+            raise ValueError("论文标识无效")
+        with closing(sqlite3.connect(self.db)) as conn:
+            row = conn.execute("""
+                SELECT payload, local_pdf, download_source FROM reading_candidates
+                LEFT JOIN reading_work_state USING (work_id)
+                WHERE work_id = ? ORDER BY reading_candidates.rowid DESC LIMIT 1
+            """, (identifier,)).fetchone()
+        if row is None:
+            raise LookupError("请先把论文加入待读列表")
+        payload, pdf, source = row
+        return {**json.loads(payload), "local_pdf": pdf or "", "download_source": source or ""}
+
+    def update_access(self, item: dict) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("UPDATE reading_candidates SET payload = ? WHERE work_id = ?",
+                         (json.dumps(item, ensure_ascii=False), item["id"]))
+
+    def set_status(self, identifier: str, status: str) -> None:
+        if status not in READING_STATUS:
+            raise ValueError("请选择待读、在读或已读")
+        self.get(identifier)
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("""
+                INSERT INTO reading_work_state (work_id, status) VALUES (?, ?)
+                ON CONFLICT(work_id) DO UPDATE SET status = excluded.status
+            """, (work_id(identifier), status))
+
+    def record_pdf(self, identifier: str, name: str, source: str) -> None:
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("""
+                INSERT INTO reading_work_state (work_id, local_pdf, download_source) VALUES (?, ?, ?)
+                ON CONFLICT(work_id) DO UPDATE
+                SET local_pdf = excluded.local_pdf, download_source = excluded.download_source
+            """, (identifier, name, source))

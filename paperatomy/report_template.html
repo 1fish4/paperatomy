@@ -543,6 +543,15 @@
   }
   .net-d-reasons { font-size: 12.5px; color: var(--ink2); line-height: 1.75; }
   .net-d-note { font-size: 11px; color: var(--ink3); margin-top: 8px; }
+  .net-discovery { font-size: 13px; line-height: 1.65; }
+  .net-discovery details { border-bottom: 1px solid var(--line); padding: 6px 0; }
+  .net-discovery summary { cursor: pointer; }
+  .net-discovery .candidate-zh { font-weight: 600; }
+  .net-discovery .candidate-zh:not([hidden]) + .candidate-original {
+    display: block; padding-left: 1.15em; color: var(--ink3); font-size: .92em;
+  }
+  .net-discovery .candidate-meta { color: var(--ink3); font-size: .92em; }
+  .net-discovery .candidate-abstract { margin-block: 8px; white-space: pre-wrap; }
   .nc-info {
     border: 1px solid var(--line); border-radius: 10px;
     padding: 10px 14px 12px; margin: 0 0 14px;
@@ -2175,13 +2184,15 @@
   function attachDiscovery(host, id) {
     if (!/^W[0-9]+$/i.test(id || "")) return;
     var panel = document.createElement("div");
-    panel.className = "net-d-note";
+    panel.className = "net-discovery";
     var launch = document.createElement("button");
     launch.type = "button";
     launch.textContent = "以此篇继续找";
     host.append(launch, panel);
     var history = [];
     var serial = 0;
+    var translatedTitles = new Map();
+    var abstracts = new Map();
 
     function el(tag, text) {
       var node = document.createElement(tag);
@@ -2200,8 +2211,102 @@
       if (!response.ok || !data.ok) throw new Error(data.error || "OpenAlex 请求失败");
       return data;
     }
+    function translate(body) {
+      return request("/api/discovery-translation", {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+      });
+    }
+    function applyTitle(entry, value) {
+      entry.node.textContent = value === entry.text ? "" : value;
+      entry.node.hidden = !entry.node.textContent;
+    }
+    async function translateTitles(entries, notice) {
+      var groups = new Map();
+      entries.forEach(function (entry) {
+        if (!entry.text) return;
+        if (translatedTitles.has(entry.text)) applyTitle(entry, translatedTitles.get(entry.text));
+        else {
+          if (!groups.has(entry.text)) groups.set(entry.text, []);
+          groups.get(entry.text).push(entry);
+        }
+      });
+      var texts = Array.from(groups.keys());
+      var failed = false;
+      notice.textContent = texts.length ? "正在翻译论文标题…" : "";
+      for (var start = 0; start < texts.length && notice.isConnected; start += 12) {
+        var batch = texts.slice(start, start + 12);
+        try {
+          var data = await translate({kind: "title", texts: batch});
+          batch.forEach(function (text, index) {
+            var value = data.translations[index];
+            if (!value) {
+              failed = true;
+              return;
+            }
+            translatedTitles.set(text, value);
+            groups.get(text).forEach(function (entry) { applyTitle(entry, value); });
+          });
+          if (!data.translations.some(Boolean)) break;
+        } catch (error) {
+          failed = true;
+          break;
+        }
+      }
+      if (!notice.isConnected) return;
+      notice.textContent = failed ? "部分中文标题暂不可用。可检查模型设置后重试。 " : "";
+      if (failed) notice.append(control("重试标题翻译", function () { translateTitles(entries, notice); }));
+    }
+    function attachAbstract(disclosure, original) {
+      if (!original) {
+        disclosure.append(el("p", "OpenAlex 暂未提供摘要。"));
+        return;
+      }
+      var translated = el("p");
+      translated.className = "candidate-abstract";
+      translated.hidden = true;
+      var english = el("p", original);
+      english.className = "candidate-abstract";
+      var label = el("b");
+      label.hidden = true;
+      var notice = el("p");
+      notice.setAttribute("role", "status");
+      disclosure.append(notice, translated, label, english);
+      var attempted = false;
+      async function load() {
+        attempted = true;
+        notice.textContent = "正在翻译摘要…";
+        if (!abstracts.has(original)) {
+          var promise = translate({kind: "abstract", text: original}).then(function (data) {
+            return data.translation;
+          }).catch(function (error) {
+            abstracts.delete(original);
+            throw error;
+          });
+          abstracts.set(original, promise);
+        }
+        try {
+          var value = await abstracts.get(original);
+          notice.textContent = "";
+          if (value !== original) {
+            translated.textContent = "摘要译文\n" + value;
+            translated.hidden = false;
+            label.textContent = "原文摘要";
+            label.hidden = false;
+          }
+        } catch (error) {
+          notice.textContent = "暂未取得摘要译文。 ";
+          notice.append(control("重试摘要翻译", load));
+        }
+      }
+      disclosure.addEventListener("toggle", function () {
+        if (disclosure.open && !attempted) load();
+      });
+    }
     function display(data) {
       var title = el("h3", "从这篇继续找 · " + data.seed.title);
+      var titleEntries = [];
+      var translationStatus = el("p");
+      translationStatus.setAttribute("role", "status");
       var results = [];
       if (history.length > 1) {
         results.push(control("返回上一轮", function () {
@@ -2219,6 +2324,7 @@
       var collectionLabel = el("label", "保存到合集 ");
       collectionLabel.append(collections);
       results.push(collectionLabel);
+      results.push(translationStatus);
       if (data.unavailable.length) {
         results.push(el("p", "暂未取得：" + data.unavailable.join("、")));
       }
@@ -2230,10 +2336,23 @@
         if (!data[group[0]].length) section.append(el("p", "当前没有返回候选。"));
         data[group[0]].forEach(function (candidate) {
           var disclosure = el("details");
-          var name = [candidate.title, candidate.year, candidate.venue].filter(Boolean).join(" · ");
-          disclosure.append(el("summary", name), el("p", candidate.shared
+          var summary = el("summary");
+          var chinese = el("span");
+          chinese.className = "candidate-zh";
+          chinese.hidden = true;
+          var metadata = [candidate.year, candidate.venue].filter(Boolean).join(" · ");
+          var original = el("span", candidate.title || "题名缺失");
+          original.className = "candidate-original";
+          if (metadata) {
+            var publication = el("span", " · " + metadata);
+            publication.className = "candidate-meta";
+            original.append(publication);
+          }
+          summary.append(chinese, original);
+          titleEntries.push({text: candidate.title, node: chinese});
+          disclosure.append(summary, el("p", candidate.shared
             ? "与种子论文共享 " + candidate.shared + " 条已索引参考文献" : group[2]));
-          disclosure.append(el("p", candidate.abstract || "OpenAlex 暂未提供摘要。"));
+          attachAbstract(disclosure, candidate.abstract);
           var source = el("a", "查看 OpenAlex 条目");
           source.href = "https://openalex.org/" + candidate.id;
           source.target = "_blank";
@@ -2264,6 +2383,7 @@
         results.push(section);
       });
       panel.replaceChildren.apply(panel, results);
+      translateTitles(titleEntries, translationStatus);
     }
     async function expand(work) {
       var token = ++serial;

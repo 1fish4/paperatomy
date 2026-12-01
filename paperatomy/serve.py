@@ -203,9 +203,13 @@ class _State:
         self.db_path = self.root / "reports.db"
         from .notes import NoteStore
         from .discovery import ReadingCandidates
+        from .discovery_translation import DiscoveryTranslations
         from .review_projects import ReviewProjects
         self.notes = NoteStore(self.db_path)
         self.reading = ReadingCandidates(self.db_path)
+        self.discovery_translations = DiscoveryTranslations(self.db_path)
+        self.reading_download = threading.Lock()
+        self._upload_lock = threading.Lock()
         self.review_projects = ReviewProjects(self.db_path)
         self._sync_db()
         self._refresh_stale_html()
@@ -395,6 +399,14 @@ class _State:
             collections.setdefault(item["collection"], 0)
         candidates = [item for item in candidates if (not col or col == item["collection"])
                       and (not q or q.casefold() in item["title"].casefold())]
+        for item in candidates:
+            if self.reading_pdf_path(item) is None:
+                item["local_pdf"] = ""
+                item["download_source"] = ""
+            if item.get("access"):
+                access = item["access"]
+                item["access"] = {"status": access["status"], "landing": access["landing"],
+                                  "direct_pdf": bool(access["pdf_urls"])}
         self.link_reading_reports(candidates)
         return {"reports": [dict(r) for r in rows], "total": total,
                 "page": page, "pages": pages,
@@ -414,6 +426,10 @@ class _State:
         finally:
             conn.close()
         for item in candidates:
+            saved = item.get("local_pdf")
+            if saved and (report := self.report_path(Path(saved).with_suffix(".json").name)):
+                item["matching_report"] = report.name
+                continue
             matches = titles.get(" ".join(item["title"].casefold().split()), [])
             if len(matches) == 1 and self.report_path(matches[0]):
                 item["matching_report"] = matches[0]
@@ -635,6 +651,14 @@ class _State:
 
     # -- 上传与任务 --------------------------------------------------------
 
+    def reading_pdf_path(self, item: dict) -> Path | None:
+        name = item.get("local_pdf")
+        if not name or Path(name).name != name or not name.lower().endswith(".pdf"):
+            return None
+        directory = self.pdf_dir.resolve()
+        path = (directory / name).resolve()
+        return path if path.parent == directory and path.is_file() else None
+
     def save_upload(self, name: str, blob: bytes) -> Path:
         """保存上传的 PDF，返回落盘路径。名字与内容都做校验。"""
         name = name.replace("\\", "/").split("/")[-1].strip() or "paper.pdf"
@@ -646,12 +670,13 @@ class _State:
             raise ValueError("文件超过 120MB 上限")
 
         stem = re.sub(r'[<>:"|?*\x00-\x1f]', "_", Path(name).stem).strip() or "paper"
-        target = self.pdf_dir / f"{stem}.pdf"
-        n = 1
-        while target.exists():
-            target = self.pdf_dir / f"{stem}-{n}.pdf"
-            n += 1
-        target.write_bytes(blob)
+        with self._upload_lock:
+            target = self.pdf_dir / f"{stem}.pdf"
+            n = 1
+            while target.exists():
+                target = self.pdf_dir / f"{stem}-{n}.pdf"
+                n += 1
+            target.write_bytes(blob)
         return target
 
     def start_task(self, task: Task, pdf: Path) -> None:
@@ -1044,6 +1069,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": "请从本机工作台保存待读论文"}, 403)
             return
         from .discovery import _summary, fetch_work
+        from .reading_pdf import access_summary
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 8192 or self.headers.get_content_type() != "application/json":
@@ -1054,7 +1080,8 @@ class _Handler(BaseHTTPRequestHandler):
             collection = str(data.get("collection") or "").strip()
             if not collection or len(collection) > 40 or collection == "__none__":
                 raise ValueError("请填写有效的合集名称")
-            self.state.reading.save(_summary(fetch_work(data.get("work"))), collection)
+            work = fetch_work(data.get("work"), access=True)
+            self.state.reading.save({**_summary(work), "access": access_summary(work)}, collection)
             self._json({"ok": True})
         except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
@@ -1062,6 +1089,122 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": False, "error": str(exc)}, 502)
         except sqlite3.Error:
             self._json({"ok": False, "error": "无法写入待读列表"}, 500)
+
+    def _reading_action(self) -> None:
+        origin = self.headers.get("Origin")
+        if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
+            self._json({"ok": False, "error": "请从本机工作台操作待读论文"}, 403)
+            return
+        from .discovery import _summary, fetch_work
+        from .reading_pdf import PDFUnavailable, access_summary, download_public_pdf
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192 or self.headers.get_content_type() != "application/json":
+                raise ValueError("请求格式无效")
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError("请求格式无效")
+            store = self.state.reading
+            item = store.get(body.get("work"))
+            identifier = item["id"]
+            action = body.get("action")
+            result = {}
+            if action == "status":
+                store.set_status(identifier, body.get("status"))
+            elif action == "check":
+                try:
+                    work = fetch_work(identifier, access=True)
+                except LookupError as exc:
+                    raise PDFUnavailable(str(exc)) from exc
+                store.update_access({**_summary(work), "access": access_summary(work)})
+            elif action == "download":
+                lock = self.state.reading_download
+                if not lock.acquire(blocking=False):
+                    self._json({"ok": False, "error": "正在下载另一份 PDF，请稍后重试"}, 409)
+                    return
+                try:
+                    item = store.get(identifier)
+                    pdf = self.state.reading_pdf_path(item)
+                    if pdf is None:
+                        access = item.get("access") or {}
+                        blob, source = download_public_pdf(access.get("pdf_urls", []))
+                        pdf = self.state.save_upload(f"openalex-{identifier}.pdf", blob)
+                        store.record_pdf(identifier, pdf.name, source)
+                    result["file"] = pdf.name
+                finally:
+                    lock.release()
+            elif action == "prepare":
+                pdf = self.state.reading_pdf_path(item)
+                if pdf is None:
+                    raise LookupError("本机没有找到这份 PDF，请重新下载")
+                result = {"file": pdf.name, "detect": self._detect_pdf(pdf)}
+            else:
+                raise ValueError("无法识别待读操作")
+            self._json({"ok": True, **result})
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except LookupError as exc:
+            self._json({"ok": False, "error": str(exc)}, 404)
+        except PDFUnavailable as exc:
+            self._json({"ok": False, "error": str(exc)}, 502)
+        except (OSError, sqlite3.Error):
+            self._json({"ok": False, "error": "无法读写本地文件或待读列表"}, 500)
+
+    def _open_reading_pdf(self, identifier: str) -> None:
+        if self.headers.get("Host") not in {f"127.0.0.1:{self.port}", f"localhost:{self.port}"} or not self._same_origin():
+            self._json({"ok": False, "error": "请从本机工作台打开 PDF"}, 403)
+            return
+        try:
+            item = self.state.reading.get(identifier)
+            pdf = self.state.reading_pdf_path(item)
+            if pdf is None:
+                raise LookupError("本机没有找到这份 PDF，请重新下载")
+            data = pdf.read_bytes()
+            if not data.startswith(b"%PDF-"):
+                raise ValueError("保存的文件已无法作为 PDF 打开")
+            self._send(200, data, "application/pdf")
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except LookupError as exc:
+            self._json({"ok": False, "error": str(exc)}, 404)
+        except (OSError, sqlite3.Error):
+            self._json({"ok": False, "error": "无法打开本机 PDF"}, 500)
+
+    def _translate_discovery(self) -> None:
+        origin = self.headers.get("Origin")
+        if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
+            self._json({"ok": False, "error": "请从本机文献网络发起翻译"}, 403)
+            return
+        from .discovery_translation import TITLE_BATCH
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 72000 or self.headers.get_content_type() != "application/json":
+                raise ValueError("翻译请求格式无效")
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("翻译请求格式无效")
+            store = self.state.discovery_translations
+            cfg = self.cfg or load_config()
+            if payload.get("kind") == "title":
+                texts = payload.get("texts")
+                if (not isinstance(texts, list) or not 1 <= len(texts) <= TITLE_BATCH
+                        or not all(isinstance(text, str) and 0 < len(text.strip()) <= 600 for text in texts)):
+                    raise ValueError("单批标题最多 12 条，每条最多 600 字")
+                translations = store.titles([text.strip() for text in texts], cfg)
+                self._json({"ok": True, "translations": translations})
+            elif payload.get("kind") == "abstract":
+                text = payload.get("text")
+                if not isinstance(text, str) or not 0 < len(text.strip()) <= 16000:
+                    raise ValueError("摘要为空或超出可翻译长度")
+                self._json({"ok": True, "translation": store.abstract(text.strip(), cfg)})
+            else:
+                raise ValueError("请选择论文标题或摘要")
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except (LLMError, sqlite3.Error):
+            self._json({"ok": False, "error": "暂未取得中文译文，请检查模型设置后重试"}, 502)
 
     def _compare_conclusions(self) -> None:
         origin = self.headers.get("Origin")
@@ -1323,6 +1466,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api/network" and self.workbench:
             self._network_request(params.get("file", ""))
+            return
+
+        if path == "/api/reading-pdf" and self.workbench:
+            self._open_reading_pdf(params.get("work", ""))
             return
 
         if path == "/api/discovery" and self.workbench:
@@ -1640,6 +1787,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._save_reading_candidate()
             return
 
+        if path == "/api/reading-action" and self.workbench:
+            self._reading_action()
+            return
+
+        if path == "/api/discovery-translation" and self.workbench:
+            self._translate_discovery()
+            return
+
         if path == "/api/network" and self.workbench:
             if not self._same_origin() or not self.headers.get("Origin"):
                 self._json({"ok": False, "error": "请从本机报告发起补充"}, 403)
@@ -1770,22 +1925,26 @@ class _Handler(BaseHTTPRequestHandler):
 
             # 上传只做「保存 + 类型检测」——开跑要等用户在确认框里点头。
             # 检测是本地解析（几秒），不调模型、不花钱。
-            import fitz as _fz
-            _doc = _fz.open(pdf)
-            _locked = _doc.needs_pass
-            _doc.close()
-            if _locked:
-                raise ValueError("PDF 已加密，请先解除密码再上传")
-            from .parse import parse
-            paper = parse(pdf)
-            if getattr(paper, "chars", 0) < 500:
-                raise ValueError(
-                    "这份 PDF 几乎没有文本层（可能是扫描版），暂不支持，"
-                    "请换文字版 PDF")
-            det = detect_template(paper)
+            det = self._detect_pdf(pdf)
             self._json({"ok": True, "file": pdf.name, "detect": det})
         except Exception as exc:  # noqa: BLE001
             self._json({"ok": False, "error": str(exc)}, 400)
+
+    @staticmethod
+    def _detect_pdf(pdf: Path) -> dict:
+        import fitz
+        from .parse import parse
+
+        try:
+            with fitz.open(pdf) as doc:
+                if doc.needs_pass:
+                    raise ValueError("PDF 已加密，请先解除密码")
+            paper = parse(pdf)
+        except RuntimeError as exc:
+            raise ValueError("无法读取 PDF，请检查文件是否损坏") from exc
+        if paper.chars < 500:
+            raise ValueError("这份 PDF 几乎没有文本层（可能是扫描版），请换文字版 PDF")
+        return detect_template(paper)
 
     def _delete(self, params: dict) -> None:
         if not self.workbench:

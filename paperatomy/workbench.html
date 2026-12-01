@@ -190,6 +190,18 @@
     content: ""; width: 4px; height: 15px; border-radius: 2px;
     background: var(--accent); display: inline-block;
   }
+  #readingCandidates { margin-bottom: 18px; }
+  .reading-head, .reading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+  .reading-head { justify-content: space-between; }
+  .reading-list { list-style: none; padding: 0; margin: 8px 0; }
+  .reading-list li { border-bottom: 1px solid rgba(46,111,142,.22); padding: 12px 0; overflow-wrap: anywhere; }
+  .reading-actions { margin-top: 6px; }
+  .reading-list select, .reading-head select, .reading-actions button {
+    background: var(--card, white); color: inherit; font: inherit;
+    border: 1px solid rgba(46,111,142,.4); border-radius: 6px; padding: 4px 8px;
+  }
+  .reading-list p { margin: 4px 0; }
+  .reading-list [role="status"]:empty { display: none; }
   .lib-head {
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 12px; gap: 14px;
@@ -1155,6 +1167,8 @@
       .catch(function () {});
   }
 
+  var readingFilter = "";
+  var readingStates = {unread: "待读", reading: "在读", read: "已读"};
   function renderReading(items) {
     var box = document.getElementById("readingCandidates");
     if (!box) {
@@ -1164,26 +1178,112 @@
     }
     box.hidden = !items.length;
     if (!items.length) { box.replaceChildren(); return; }
-    var title = document.createElement("h2");
-    title.textContent = "待读论文";
-    var list = document.createElement("ul");
-    items.forEach(function (item) {
-      var row = document.createElement("li");
-      var link = document.createElement("a");
-      link.href = "https://openalex.org/" + item.id;
-      link.target = "_blank";
-      link.rel = "noopener";
-      link.textContent = item.title;
-      row.append(link, " · " + [item.year, item.collection].filter(Boolean).join(" · "));
-      if (item.matching_report) {
-        var local = document.createElement("a");
-        local.href = "/report?file=" + encodeURIComponent(item.matching_report);
-        local.textContent = "打开同名本地报告";
-        row.append(" · ", local);
+    function node(tag, text) {
+      var element = document.createElement(tag);
+      if (text) element.textContent = text;
+      return element;
+    }
+    function link(url, text, separate) {
+      var a = node("a", text);
+      a.href = url;
+      if (separate) {
+        a.target = "_blank";
+        a.rel = "noopener";
       }
+      return a;
+    }
+    var head = node("div");
+    head.className = "reading-head";
+    var filter = node("select");
+    filter.setAttribute("aria-label", "按阅读状态筛选");
+    filter.add(new Option("全部状态", ""));
+    Object.entries(readingStates).forEach(function (entry) { filter.add(new Option(entry[1], entry[0])); });
+    filter.value = readingFilter;
+    filter.addEventListener("change", function () {
+      readingFilter = filter.value;
+      renderReading(items);
+      document.querySelector("#readingCandidates .reading-head select").focus();
+    });
+    head.append(node("h2", "待读论文"), filter);
+    var list = node("ul");
+    list.className = "reading-list";
+    var accessLabels = {open: "OpenAlex 标为开放获取（免费阅读）", not_indexed: "OpenAlex 未记录开放版本",
+                        unknown: "开放获取状态未知"};
+    items.filter(function (item) { return !readingFilter || item.reading_status === readingFilter; }).forEach(function (item) {
+      var row = node("li");
+      var status = node("select");
+      status.setAttribute("aria-label", item.title + " 的阅读状态");
+      Object.entries(readingStates).forEach(function (entry) { status.add(new Option(entry[1], entry[0])); });
+      status.value = item.reading_status;
+      var feedback = node("p");
+      feedback.setAttribute("role", "status");
+      var actions = node("div");
+      actions.className = "reading-actions";
+      function action(name, text, waiting, onSuccess) {
+        var button = node("button", text);
+        button.type = "button";
+        button.addEventListener("click", function () {
+          submit(name, {}, waiting, onSuccess || loadReports);
+        });
+        actions.append(button);
+      }
+      async function submit(actionName, extra, waiting, onSuccess) {
+        var controls = row.querySelectorAll("button, select");
+        controls.forEach(function (control) { control.disabled = true; });
+        feedback.textContent = waiting;
+        try {
+          var response = await fetch("/api/reading-action", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(Object.assign({work: item.id, action: actionName}, extra))
+          });
+          var data = await response.json();
+          if (!response.ok || !data.ok) throw new Error(data.error || "操作未完成");
+          feedback.textContent = "";
+          onSuccess(data);
+        } catch (error) {
+          status.value = item.reading_status;
+          feedback.textContent = error.message;
+        } finally {
+          controls.forEach(function (control) { control.disabled = false; });
+        }
+      }
+      status.addEventListener("change", function () {
+        submit("status", {status: status.value}, "正在保存阅读状态…", loadReports);
+      });
+      var title = node("p");
+      title.append(link("https://openalex.org/" + item.id, item.title, true),
+        " · " + [item.year, item.collection].filter(Boolean).join(" · "));
+      var access = item.access;
+      var accessText = access ? accessLabels[access.status] : "尚未检查开放获取状态";
+      if (access && access.status === "open" && !access.direct_pdf) accessText += " · 暂无直链 PDF";
+      if (access && access.direct_pdf && !item.local_pdf) accessText += " · 有 PDF 直链，待下载核验";
+      if (item.local_pdf) accessText += " · PDF 已保存" + (item.download_source ? " · " + item.download_source : "");
+      row.append(title, node("p", accessText));
+      actions.append(status);
+      action("check", access ? "重新检查开放获取" : "检查开放获取", "正在查询 OpenAlex 全文位置…");
+      if (access && access.landing) actions.append(link(access.landing, "打开全文来源", true));
+      if (item.local_pdf) {
+        var localUrl = "/api/reading-pdf?work=" + encodeURIComponent(item.id);
+        actions.append(link(localUrl, "查看本地 PDF", true));
+        var copy = link(localUrl, "另存 PDF");
+        copy.download = item.local_pdf;
+        actions.append(copy);
+        if (!item.matching_report) {
+          action("prepare", "开始分析", "正在检测 PDF 类型…", function (data) {
+            state.file = data.file;
+            state.pendingFile = {name: item.title};
+            showConfirm(data.detect || {}, state.pendingFile);
+          });
+        }
+      } else if (access && access.direct_pdf) {
+        action("download", "下载并保存 PDF", "正在下载并核验 PDF…");
+      }
+      if (item.matching_report) actions.append(link("/report?file=" + encodeURIComponent(item.matching_report),
+        "打开本地报告"));
+      row.append(actions, feedback);
       list.append(row);
     });
-    box.replaceChildren(title, list);
+    box.replaceChildren(head, list.childElementCount ? list : node("p", "此状态下没有论文。"));
   }
 
   function renderReports(data) {
