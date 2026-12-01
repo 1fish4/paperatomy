@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from threading import Thread
+from urllib.parse import parse_qs, urlsplit
 
 import fitz
 import pytest
@@ -183,6 +184,84 @@ def _document(text):
     with fitz.open() as document:
         document.new_page().insert_text((72, 72), text)
         return document.tobytes()
+
+
+def test_cited_work_is_resolved_by_doi_or_unique_normalized_title():
+    work = {"id": "https://openalex.org/W321", "display_name": "Practical scheduling: a study",
+            "publication_year": 2022, "doi": "https://doi.org/10.1234/fixture"}
+
+    class Source:
+        ambiguous = False
+        limited = False
+
+        def _fetch(self, url):
+            parsed = urlsplit(url)
+            if parsed.path.endswith("/doi:10.1234/fixture") or parsed.path.endswith("/W321"):
+                return work
+            query = parse_qs(parsed.query)
+            if parsed.hostname == "api.crossref.org":
+                assert query["query.bibliographic"] == ["Practical Scheduling – a Study"]
+                return {"message": {"items": [{"DOI": "10.1234/fixture", "title": [work["display_name"]],
+                                              "published": {"date-parts": [[2022]]}}]}}
+            if self.limited:
+                return None
+            assert query["search"] == ["Practical Scheduling – a Study"]
+            assert query["filter"] == ["publication_year:2022"]
+            alternatives = [{**work, "id": "https://openalex.org/W900",
+                             "display_name": "Practical scheduling: an extended study"}]
+            if self.ambiguous:
+                alternatives.append({**work, "id": "https://openalex.org/W901"})
+            return {"results": [*alternatives, work]}
+
+    source = Source()
+    assert discovery.find_reference(doi=work["doi"], api=source) == work
+    assert discovery.find_reference(title="Practical Scheduling – a Study", year=2022, api=source) == work
+    source.limited = True
+    assert discovery.find_reference(title="Practical Scheduling – a Study", year=2022, api=source) == work
+    source.limited = False
+    source.ambiguous = True
+    with pytest.raises(LookupError, match="唯一"):
+        discovery.find_reference(title="Practical Scheduling – a Study", year=2022, api=source)
+
+
+def test_discovery_download_saves_the_pdf_and_collection_together(tmp_path, monkeypatch):
+    landing = "https://publisher.example/article"
+    url = "https://publisher.example/article.pdf"
+    work = {"id": "https://openalex.org/W321", "display_name": "Indexed reference",
+            "publication_year": 2024, "open_access": {"is_oa": True},
+            "best_oa_location": {"is_oa": True, "landing_page_url": landing, "pdf_url": url}}
+    monkeypatch.setattr(discovery, "find_reference", lambda *args: work)
+    monkeypatch.setattr(discovery, "fetch_work", lambda identifier, *, access: work)
+    attempts = []
+    blob = _document("Checked public PDF")
+
+    def download(pdf_urls, primary, alternatives):
+        attempts.append(pdf_urls)
+        assert pdf_urls == [url] and primary == landing and alternatives == [landing]
+        if len(attempts) == 1:
+            raise reading_pdf.PDFUnavailable("测试下载失败")
+        return blob, "publisher.example"
+
+    monkeypatch.setattr(reading_pdf, "download_public_pdf", download)
+    with workbench(tmp_path) as (state, call):
+        name = "source.json"
+        (state.out_dir / name).write_text('{"paper_title":"Source paper"}', encoding="utf-8")
+        state.query_reports()
+        state.set_collection(name, "研究合集")
+        path = "/api/discovery-pdf"
+        assert call(path, {"action": "check"}, "https://elsewhere.example")[0] == 403
+        status, checked = call(path, {"action": "check", "report": name, "title": "Reference"})
+        assert status == 200 and checked["downloadable"] and checked["collection"] == "研究合集"
+        assert not state.reading.list() and not checked["local"]
+        request = {"action": "download", "work": checked["id"], "report": name}
+        assert call(path, request)[0] == 502
+        assert not state.reading.list() and not list(state.pdf_dir.glob("*.pdf"))
+        status, downloaded = call(path, request)
+        assert status == 200 and downloaded["collection"] == "研究合集"
+        assert call("/api/reading-pdf?work=W321") == (200, blob)
+        assert call(path, {**request, "collection": "另一个合集"})[0] == 200
+        assert set(item["collection"] for item in state.reading.list()) == {"研究合集", "另一个合集"}
+        assert len(attempts) == 2 and not state.tasks
 
 
 def test_replace_and_detach_keep_files_and_archive_only_the_linked_report(tmp_path, monkeypatch):

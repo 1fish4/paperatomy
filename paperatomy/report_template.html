@@ -552,6 +552,16 @@
   }
   .net-discovery .candidate-meta { color: var(--ink3); font-size: .92em; }
   .net-discovery .candidate-abstract { margin-block: 8px; white-space: pre-wrap; }
+  .net-entry-actions, .net-fulltext-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; }
+  .net-entry-actions { margin-top: 10px; }
+  .net-entry-actions button, .net-fulltext-actions button {
+    border: 1px solid var(--line); border-radius: 7px; background: var(--card);
+    color: var(--accent); padding: 5px 9px; font: inherit; cursor: pointer;
+  }
+  .net-entry-actions button:disabled, .net-fulltext-actions button:disabled { opacity: .6; cursor: wait; }
+  .net-fulltext:not(:empty) { border: 1px solid var(--line); background: var(--card);
+    margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; }
+  .net-fulltext p { margin: 2px 0 6px; }
   .nc-info {
     border: 1px solid var(--line); border-radius: 10px;
     padding: 10px 14px 12px; margin: 0 0 14px;
@@ -2128,7 +2138,11 @@
       d.innerHTML = h.join("");
       d.classList.add("show");
       if (window.__PA_SERVE__ && window.__PA_SERVE__.mode === "workbench") {
-        attachDiscovery(d, n.openalex_id);
+        var actions = document.createElement("div");
+        actions.className = "net-entry-actions";
+        d.append(actions);
+        attachFullText(d, actions, {id: n.openalex_id, doi: n.doi, title: n.title, year: n.year});
+        attachDiscovery(d, n.openalex_id, actions);
       }
     }
 
@@ -2181,16 +2195,133 @@
     }
   }
 
-  function attachDiscovery(host, id) {
+  async function networkRequest(path, options) {
+    var response = await fetch(path, options);
+    var data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || "请求未完成");
+    return data;
+  }
+
+  function networkPost(path, body) {
+    return networkRequest(path, {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
+    });
+  }
+
+  function attachFullText(host, actions, paper, selectedCollection) {
+    var check = document.createElement("button");
+    check.type = "button";
+    check.textContent = "查找开放全文";
+    actions.append(check);
+    var result = document.createElement("div");
+    result.className = "net-fulltext";
+    host.append(result);
+    var message = document.createElement("p");
+    message.setAttribute("role", "status");
+    var next = document.createElement("div");
+    next.className = "net-fulltext-actions";
+    function external(text, url) {
+      var link = document.createElement("a");
+      link.textContent = text;
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      return link;
+    }
+    function button(label, trigger) {
+      var control = document.createElement("button");
+      control.type = "button";
+      control.textContent = label;
+      control.onclick = function () { trigger(control); };
+      return control;
+    }
+    function titleSearch() {
+      if (paper.title) next.append(external("按原题检索", "https://scholar.google.com/scholar?q="
+        + encodeURIComponent(paper.title)));
+    }
+    function lookupBody(action, id, collection) {
+      return {action: action, work: id, collection: collection, report: window.__PA_SERVE__.report,
+              doi: paper.doi, title: paper.title, year: paper.year};
+    }
+    check.onclick = async function () {
+      check.disabled = true;
+      message.textContent = "正在核对论文和开放全文来源…";
+      next.replaceChildren();
+      result.replaceChildren(message, next);
+      try {
+        var found = await networkPost("/api/discovery-pdf",
+          lookupBody("check", paper.id, selectedCollection ? selectedCollection() : undefined));
+        var collection = function () { return selectedCollection ? selectedCollection() : found.collection; };
+        var name = [found.title, found.year].filter(Boolean).join(" · ");
+        message.textContent = name + " · " + (found.local ? "本机已有 PDF" : found.access === "open"
+          ? (found.downloadable ? "已找到开放全文来源" : "已标为开放获取，暂未索引可下载地址")
+          : "暂未查到开放全文");
+        if (found.source) next.append(external("打开全文来源", found.source));
+        next.append(external("查看 OpenAlex 条目", "https://openalex.org/" + encodeURIComponent(found.id)));
+        function saveOnly() {
+          return button("加入合集", async function (control) {
+            var chosen = collection();
+            control.disabled = true;
+            try {
+              await networkPost("/api/reading", {work: found.id, collection: chosen});
+              message.textContent = "已加入「" + chosen + "」。";
+            } catch (error) {
+              message.textContent = error.message;
+            } finally {
+              control.disabled = false;
+            }
+          });
+        }
+        if (found.downloadable) {
+          var fallback;
+          var download = button(found.local ? "将本机 PDF 加入合集" : "下载 PDF 并加入合集", async function (control) {
+            var chosen = collection();
+            control.disabled = true;
+            check.disabled = true;
+            message.textContent = "正在下载或复用本机 PDF，来源较慢时需要等待…";
+            try {
+              var done = await networkPost("/api/discovery-pdf", lookupBody("download", found.id, chosen));
+              message.textContent = "PDF 已保存到「" + done.collection + "」。";
+              control.replaceWith(external("查看本地 PDF", "/api/reading-pdf?work=" + encodeURIComponent(done.id)));
+              if (fallback) fallback.remove();
+            } catch (error) {
+              message.textContent = error.message;
+              if (!fallback) {
+                fallback = saveOnly();
+                next.append(fallback);
+                titleSearch();
+              }
+            } finally {
+              control.disabled = false;
+              check.disabled = false;
+            }
+          });
+          next.prepend(download);
+        } else {
+          next.append(saveOnly());
+          titleSearch();
+        }
+      } catch (error) {
+        message.textContent = error.message;
+        titleSearch();
+      } finally {
+        check.disabled = false;
+      }
+    };
+  }
+
+  function attachDiscovery(host, id, actions) {
     if (!/^W[0-9]+$/i.test(id || "")) return;
     var panel = document.createElement("div");
     panel.className = "net-discovery";
     var launch = document.createElement("button");
     launch.type = "button";
     launch.textContent = "以此篇继续找";
-    host.append(launch, panel);
+    actions.append(launch);
+    host.append(panel);
     var history = [];
     var serial = 0;
+    var selectedCollection = "";
     var translatedTitles = new Map();
     var abstracts = new Map();
 
@@ -2205,16 +2336,8 @@
       button.onclick = click;
       return button;
     }
-    async function request(path, options) {
-      var response = await fetch(path, options);
-      var data = await response.json();
-      if (!response.ok || !data.ok) throw new Error(data.error || "OpenAlex 请求失败");
-      return data;
-    }
     function translate(body) {
-      return request("/api/discovery-translation", {
-        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
-      });
+      return networkPost("/api/discovery-translation", body);
     }
     function applyTitle(entry, value) {
       entry.node.textContent = value === entry.text ? "" : value;
@@ -2318,9 +2441,11 @@
       results.push(title);
       var collections = el("select");
       collections.setAttribute("aria-label", "保存候选的论文合集");
-      Array.from(new Set(["待读"].concat(data.collections || []))).forEach(function (name) {
+      Array.from(new Set(["待读", data.collection || "待读"].concat(data.collections || []))).forEach(function (name) {
         collections.add(new Option(name, name));
       });
+      collections.value = selectedCollection || data.collection || "待读";
+      collections.addEventListener("change", function () { selectedCollection = collections.value; });
       var collectionLabel = el("label", "保存到合集 ");
       collectionLabel.append(collections);
       results.push(collectionLabel);
@@ -2361,23 +2486,25 @@
           var save = control("加入待读", async function () {
             save.disabled = true;
             try {
-              await request("/api/reading", {
-                method: "POST", headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({work: candidate.id, collection: collections.value})
-              });
-              save.textContent = "已加入 " + collections.value;
+              var chosen = collections.value;
+              await networkPost("/api/reading", {work: candidate.id, collection: chosen});
+              save.textContent = "已加入 " + chosen;
             } catch (error) {
               save.textContent = error.message;
             } finally {
               save.disabled = false;
             }
           });
-          disclosure.append(source, " ", more, " ", save);
+          var candidateActions = el("div");
+          candidateActions.className = "net-entry-actions";
+          candidateActions.append(source, more, save);
           if (candidate.matching_report) {
             var local = el("a", "打开同名本地报告");
             local.href = "/report?file=" + encodeURIComponent(candidate.matching_report);
-            disclosure.append(" ", local);
+            candidateActions.append(local);
           }
+          disclosure.append(candidateActions);
+          attachFullText(disclosure, candidateActions, candidate, function () { return collections.value; });
           section.append(disclosure);
         });
         results.push(section);
@@ -2390,7 +2517,8 @@
       launch.disabled = true;
       panel.textContent = "正在查询 OpenAlex…";
       try {
-        var data = await request("/api/discovery?work=" + encodeURIComponent(work));
+        var data = await networkRequest("/api/discovery?work=" + encodeURIComponent(work)
+          + "&report=" + encodeURIComponent(window.__PA_SERVE__.report || ""));
         if (token !== serial) return;
         history.push(data);
         display(data);

@@ -7,9 +7,9 @@ import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
-from .refnet import OpenAlex
+from .refnet import OpenAlex, _norm
 
 BASE = "https://api.openalex.org/works"
 FIELDS = ("id,doi,display_name,publication_year,primary_location,abstract_inverted_index,"
@@ -49,6 +49,66 @@ def fetch_work(identifier: str, api=None, *, access=False) -> dict:
     if not work or work_id(work.get("id")) != identifier:
         raise LookupError("暂时无法读取此论文的 OpenAlex 记录")
     return work
+
+
+def _work_by_doi(doi, api):
+    if re.fullmatch(r"10\.\d{4,9}/[^\s<>]{1,250}", doi):
+        row = api._fetch(f"{BASE}/doi:{quote(doi, safe='/')}?{urlencode({'select': ACCESS_FIELDS})}")
+        if row and work_id(row.get("id")):
+            return row
+    return None
+
+
+def _crossref_title_doi(title, normalized, year, api) -> str:
+    query = urlencode({"query.bibliographic": title, "rows": 12, "select": "DOI,title,published"})
+    result = api._fetch(f"https://api.crossref.org/works?{query}")
+    if result is None:
+        raise LookupError("OpenAlex 和 Crossref 的题名检索暂不可用")
+    matches = set()
+    for item in (result.get("message") or {}).get("items") or []:
+        names = item.get("title") or []
+        dates = (item.get("published") or {}).get("date-parts") or []
+        date = dates[0] if dates else []
+        if year is not None and (not date or date[0] != year):
+            continue
+        if any(isinstance(name, str) and _norm(name) == normalized for name in names):
+            doi = str(item.get("DOI") or "").strip().lower()
+            if doi:
+                matches.add(doi)
+    if len(matches) != 1:
+        raise LookupError("没有找到可唯一核对的论文记录，可用原文标题继续检索")
+    return matches.pop()
+
+
+def find_reference(identifier=None, doi=None, title=None, year=None, *, api=None) -> dict:
+    """Resolve one cited work before offering any of its download locations."""
+    if identifier:
+        return fetch_work(identifier, api, access=True)
+    api = api or OpenAlex()
+    doi = str(doi or "").strip().lower().removeprefix("https://doi.org/")
+    if (row := _work_by_doi(doi, api)) is not None:
+        return row
+    title = title.strip()[:600] if isinstance(title, str) else ""
+    normalized = _norm(title)
+    if not normalized:
+        raise LookupError("缺少可用的 DOI 或原文标题")
+    filters = {"search": title, "per_page": 12, "select": "id,display_name,publication_year"}
+    year = year if type(year) is int and 1400 <= year <= 2200 else None
+    if year is not None:
+        filters["filter"] = f"publication_year:{year}"
+    result = api._fetch(f"{BASE}?{urlencode(filters)}")
+    if result is None:
+        resolved_doi = _crossref_title_doi(title, normalized, year, api)
+        if (row := _work_by_doi(resolved_doi, api)) is not None:
+            return row
+        raise LookupError("已核对 DOI，暂时无法读取该论文的开放全文记录")
+    matches = {work_id(row.get("id")) for row in result.get("results", [])
+               if _norm(row.get("display_name") or "") == normalized
+               and (year is None or row.get("publication_year") == year)}
+    matches.discard("")
+    if len(matches) != 1:
+        raise LookupError("没有找到可唯一核对的论文记录，可用原文标题继续检索")
+    return fetch_work(matches.pop(), api, access=True)
 
 
 def expand_work(identifier: str, api=None) -> dict:
@@ -110,12 +170,14 @@ class ReadingCandidates:
                 )
             """)
 
-    def save(self, item: dict, collection: str) -> None:
+    def save(self, item: dict, collection: str, *, pdf=None) -> None:
         with closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute("""
                 INSERT INTO reading_candidates VALUES (?, ?, ?)
                 ON CONFLICT(collection, work_id) DO UPDATE SET payload = excluded.payload
             """, (collection, item["id"], json.dumps(item, ensure_ascii=False)))
+            if pdf is not None:
+                self.write_pdf(conn, item["id"], *pdf)
 
     def list(self) -> list[dict]:
         with closing(sqlite3.connect(self.db)) as conn:

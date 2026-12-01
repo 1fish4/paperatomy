@@ -1104,13 +1104,117 @@ class _Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             self._json({"ok": False, "error": "无法写入待读列表"}, 500)
 
+    def _reading_collection(self, report) -> str:
+        if isinstance(report, str) and self.state.report_path(report) is not None:
+            with contextlib.closing(self.state._db()) as conn:
+                row = conn.execute("SELECT collection FROM reports WHERE file=?", (report,)).fetchone()
+            if row and row["collection"]:
+                return row["collection"]
+        return "待读"
+
+    def _discovery_pdf(self) -> None:
+        origin = self.headers.get("Origin")
+        if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
+            self._json({"ok": False, "error": "请从本机文献网络查找全文"}, 403)
+            return
+        from .discovery import _summary, fetch_work, find_reference
+        from .reading_pdf import PDFUnavailable, access_summary
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8192 or self.headers.get_content_type() != "application/json":
+                raise ValueError("请求格式无效")
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict) or body.get("action") not in ("check", "download"):
+                raise ValueError("请选择查找或下载全文")
+            collection = body.get("collection")
+            if collection is None:
+                collection = self._reading_collection(body.get("report"))
+            if not isinstance(collection, str) or not 1 <= len(collection.strip()) <= 40 or collection.strip() == "__none__":
+                raise ValueError("请填写有效的合集名称")
+            collection = collection.strip()
+            if body["action"] == "download":
+                work = fetch_work(body.get("work"), access=True)
+            else:
+                work = find_reference(body.get("work"), body.get("doi"), body.get("title"), body.get("year"))
+            item = {**_summary(work), "access": access_summary(work)}
+            access = item["access"]
+            if body["action"] == "download":
+                pdf = self._download_reading_item(item, collection)
+                self._json({"ok": True, "id": item["id"], "file": pdf.name, "collection": collection})
+                return
+            saved = self._find_reading_item(item["id"])
+            pdf = self.state.reading_pdf_path(saved) if saved else None
+            self._json({"ok": True, "id": item["id"], "title": item["title"], "year": item["year"],
+                        "collection": collection, "access": access["status"],
+                        "downloadable": bool(pdf or access["pdf_urls"] or access["landing_urls"]),
+                        "local": bool(pdf), "source": access["landing"] or next(iter(access["pdf_urls"]), "")})
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 400)
+        except BlockingIOError as exc:
+            self._json({"ok": False, "error": str(exc)}, 409)
+        except (LookupError, PDFUnavailable) as exc:
+            self._json({"ok": False, "error": str(exc)}, 502)
+        except (OSError, sqlite3.Error):
+            self._json({"ok": False, "error": "无法读写本地 PDF 或合集"}, 500)
+
+    def _find_reading_item(self, identifier: str) -> dict | None:
+        try:
+            return self.state.reading.get(identifier)
+        except LookupError:
+            return None
+
+    def _download_reading_item(self, item: dict, collection: str | None = None) -> Path:
+        from .discovery import _summary, fetch_work
+        from .reading_pdf import access_summary, download_public_pdf
+
+        lock = self.state.reading_download
+        if not lock.acquire(blocking=False):
+            raise BlockingIOError("正在下载或导入另一份 PDF，请稍后重试")
+        try:
+            store = self.state.reading
+            identifier = item["id"]
+            saved = self._find_reading_item(identifier)
+            pdf = self.state.reading_pdf_path(saved) if saved else None
+            if pdf is not None:
+                if collection is not None:
+                    store.save(item, collection)
+                return pdf
+            if collection is None:
+                item = saved or item
+            access = item.get("access") or {}
+            if "landing_urls" not in access:
+                try:
+                    work = fetch_work(identifier, access=True)
+                except LookupError:
+                    pass
+                else:
+                    access = access_summary(work)
+                    item = {**_summary(work), "access": access}
+                    if collection is None:
+                        store.update_access(item)
+            landing = access.get("landing", "") if access.get("status") == "open" else ""
+            blob, source = download_public_pdf(access.get("pdf_urls", []), landing, access.get("landing_urls", ()))
+            pdf = self.state.save_upload(f"openalex-{identifier}.pdf", blob)
+            try:
+                if collection is None:
+                    store.record_pdf(identifier, pdf.name, source)
+                else:
+                    store.save(item, collection, pdf=(pdf.name, source))
+            except (OSError, sqlite3.Error):
+                pdf.unlink(missing_ok=True)
+                raise
+            return pdf
+        finally:
+            lock.release()
+
     def _reading_action(self) -> None:
         origin = self.headers.get("Origin")
         if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
             self._json({"ok": False, "error": "请从本机工作台操作待读论文"}, 403)
             return
         from .discovery import _summary, fetch_work
-        from .reading_pdf import PDFUnavailable, access_summary, download_public_pdf
+        from .reading_pdf import PDFUnavailable, access_summary
 
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1133,30 +1237,7 @@ class _Handler(BaseHTTPRequestHandler):
                     raise PDFUnavailable(str(exc)) from exc
                 store.update_access({**_summary(work), "access": access_summary(work)})
             elif action == "download":
-                lock = self.state.reading_download
-                if not lock.acquire(blocking=False):
-                    self._json({"ok": False, "error": "正在下载另一份 PDF，请稍后重试"}, 409)
-                    return
-                try:
-                    item = store.get(identifier)
-                    pdf = self.state.reading_pdf_path(item)
-                    if pdf is None:
-                        access = item.get("access") or {}
-                        if "landing_urls" not in access:
-                            try:
-                                work = fetch_work(identifier, access=True)
-                            except LookupError:
-                                pass
-                            else:
-                                access = access_summary(work)
-                                store.update_access({**_summary(work), "access": access})
-                        landing = access.get("landing", "") if access.get("status") == "open" else ""
-                        blob, source = download_public_pdf(access.get("pdf_urls", []), landing,
-                                                           access.get("landing_urls", ()))
-                        pdf = self._save_reading_pdf(identifier, blob, source)
-                    result["file"] = pdf.name
-                finally:
-                    lock.release()
+                result["file"] = self._download_reading_item(item).name
             elif action == "detach":
                 lock = self.state.reading_download
                 if not lock.acquire(blocking=False):
@@ -1177,17 +1258,14 @@ class _Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, **result})
         except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
+        except BlockingIOError as exc:
+            self._json({"ok": False, "error": str(exc)}, 409)
         except LookupError as exc:
             self._json({"ok": False, "error": str(exc)}, 404)
         except PDFUnavailable as exc:
             self._json({"ok": False, "error": str(exc)}, 502)
         except (OSError, sqlite3.Error):
             self._json({"ok": False, "error": "无法读写本地文件或待读列表"}, 500)
-
-    def _save_reading_pdf(self, identifier: str, blob: bytes, source: str) -> Path:
-        pdf = self.state.save_upload(f"openalex-{identifier}.pdf", blob)
-        self.state.reading.record_pdf(identifier, pdf.name, source)
-        return pdf
 
     def _replace_reading_pdf(self, item: dict, previous, blob: bytes | None, source: str = "") -> Path | None:
         identifier = item["id"]
@@ -1581,7 +1659,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.state.link_reading_reports(
                     [item for group in ("references", "cited_by", "similar")
                      for item in expansion[group]])
-                self._json({"ok": True, **expansion, "collections": names})
+                self._json({"ok": True, **expansion, "collections": names,
+                            "collection": self._reading_collection(params.get("report"))})
             except ValueError as exc:
                 self._json({"ok": False, "error": str(exc)}, 400)
             except LookupError as exc:
@@ -1898,6 +1977,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         if path == "/api/discovery-translation" and self.workbench:
             self._translate_discovery()
+            return
+
+        if path == "/api/discovery-pdf" and self.workbench:
+            self._discovery_pdf()
             return
 
         if path == "/api/network" and self.workbench:
