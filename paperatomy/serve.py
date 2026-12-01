@@ -1088,7 +1088,7 @@ class _Handler(BaseHTTPRequestHandler):
                 path, data = self._lab_profile(file)
                 pdf = path.stem if (self.state.pdf_dir / (path.stem + ".pdf")).is_file() else None
                 items.append((file, pdf, data))
-            result = compare_conclusions(question.strip(), items, cfg)
+            result = compare_conclusions(question.strip(), items, cfg, self.state.pdf_dir)
             result["citations"] = direct_citations(items, self.state.pdf_dir)
             self._json({"ok": True, **result})
         except (ValueError, OSError) as exc:
@@ -1127,7 +1127,7 @@ class _Handler(BaseHTTPRequestHandler):
                 path, data = self._lab_profile(file)
                 pdf = path.stem if (self.state.pdf_dir / (path.stem + ".pdf")).is_file() else None
                 items.append((file, pdf, data))
-            self._json({"ok": True, **draft_review(question.strip(), items, cfg)})
+            self._json({"ok": True, **draft_review(question.strip(), items, cfg, self.state.pdf_dir)})
         except (ValueError, OSError) as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
         except LLMError as exc:

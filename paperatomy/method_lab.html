@@ -308,6 +308,14 @@
   }
 
   function renderConclusions(data) {
+    const gaps = {
+      unavailable: "缺少可核实证据，未找到对应 PDF。",
+      unreadable: "缺少可核实证据，PDF 无法读取。",
+      no_text: "缺少可核实证据，PDF 缺少可检索文字。",
+      no_match: "原文回查未找到相关新摘录。",
+      searched: "已回查 PDF，仍缺可核实证据。",
+      failed: "原文补查未完成，当前缺少证据。可重新对比。",
+    };
     const table = element("table");
     const head = table.createTHead().insertRow();
     head.append(element("th", "对比维度"));
@@ -319,14 +327,15 @@
       for (const paper of data.papers) {
         const cell = row.insertCell();
         const field = paper.cells[key];
-        cell.append(element("p", field.text || "当前报告缺少可核实证据。",
+        cell.append(element("p", field.text || gaps[paper.lookup] || "缺少可核实证据。",
                             field.text ? "" : "muted"));
         if (!field.text) continue;
         for (const evidence of field.evidence) {
           const detail = element("details");
-          detail.append(element("summary", "证据 · 第 " + evidence.page + " 页"),
-            element("blockquote", evidence.quote),
-            element("p", evidence.quote_zh));
+          const origin = evidence.origin === "pdf_lookup" ? "PDF 回查" : "证据";
+          detail.append(element("summary", origin + " · 第 " + evidence.page + " 页"),
+            element("blockquote", evidence.quote));
+          if (evidence.quote_zh) detail.append(element("p", evidence.quote_zh));
           const href = paper.pdf ? "/pageimg/" + encodeURIComponent(paper.pdf) + "/" + evidence.page + ".png"
                                 : "/report?file=" + encodeURIComponent(paper.file);
           const original = link(paper.pdf ? "打开原文页" : "打开报告", href);
@@ -376,7 +385,7 @@
     }
     byId("conclude").disabled = true;
     byId("conclusionResult").replaceChildren();
-    byId("conclusionStatus").textContent = "正在核对各篇报告中已定位的原文证据…";
+    byId("conclusionStatus").textContent = "正在比较报告证据，缺失字段会自动回查 PDF…";
     try {
       const data = await api("/api/conclusions", {
         method: "POST", headers: {"Content-Type": "application/json"},
