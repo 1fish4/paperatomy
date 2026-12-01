@@ -190,18 +190,78 @@
     content: ""; width: 4px; height: 15px; border-radius: 2px;
     background: var(--accent); display: inline-block;
   }
-  #readingCandidates { margin-bottom: 18px; }
-  .reading-head, .reading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-  .reading-head { justify-content: space-between; }
-  .reading-list { list-style: none; padding: 0; margin: 8px 0; }
-  .reading-list li { border-bottom: 1px solid rgba(46,111,142,.22); padding: 12px 0; overflow-wrap: anywhere; }
-  .reading-actions { margin-top: 6px; }
-  .reading-list select, .reading-head select, .reading-actions button {
-    background: var(--card, white); color: inherit; font: inherit;
-    border: 1px solid rgba(46,111,142,.4); border-radius: 6px; padding: 4px 8px;
+  #readingCandidates { margin: 12px 0 24px; }
+  .reading-head, .reading-footer, .reading-actions, .reading-chips {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
   }
-  .reading-list p { margin: 4px 0; }
-  .reading-list [role="status"]:empty { display: none; }
+  .reading-head, .reading-footer { justify-content: space-between; }
+  .reading-head { margin-bottom: 9px; }
+  .reading-head h2 { margin: 0; color: var(--ink); font-size: 15px; }
+  .reading-count { margin-left: 8px; color: var(--ink2); font-size: 12px; font-weight: 400; }
+  .reading-list {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 315px), 1fr));
+    gap: 10px; list-style: none; padding: 0; margin: 0;
+  }
+  .reading-card {
+    display: flex; flex-direction: column; min-width: 0; background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px; padding: 13px 14px 11px;
+    box-shadow: 0 1px 3px rgba(27,36,48,.05); overflow-wrap: anywhere;
+  }
+  .reading-card h3 { font-size: 14px; line-height: 1.45; font-weight: 650; margin: 0 0 4px; }
+  .reading-title { color: var(--ink); text-decoration: none; }
+  .reading-title:hover { color: var(--accent); text-decoration: underline; }
+  .reading-meta, .reading-source { color: var(--ink2); font-size: 12px; line-height: 1.45; }
+  .reading-meta { margin: 0; }
+  .reading-chips { margin: 8px 0 0; }
+  .reading-chip {
+    padding: 2px 7px; border-radius: 5px; font-size: 11px; line-height: 1.45;
+    color: #505D68; background: #F0F1F2;
+  }
+  .reading-chip[data-tone="open"] { color: #286345; background: #E7F3EB; }
+  .reading-chip[data-tone="pdf"] { color: #255B75; background: var(--soft); }
+  .reading-chip[data-tone="warn"] { color: #864626; background: var(--warnSoft); }
+  .reading-source { margin: 6px 0 0; }
+  .reading-footer { margin-top: auto; padding-top: 10px; }
+  .reading-actions { justify-content: flex-end; }
+  .reading-control, .reading-more > summary {
+    min-height: 32px; border: 1px solid #D9E0E3; border-radius: 7px; padding: 4px 9px;
+    background: var(--card); color: var(--ink2); font: 12px/1.45 var(--sans);
+    cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
+  }
+  select.reading-control { padding-right: 19px; }
+  select.reading-control[data-status="reading"] { color: #255B75; background: var(--soft); }
+  select.reading-control[data-status="read"] { color: #286345; background: #E7F3EB; }
+  .reading-control:hover, .reading-more > summary:hover { border-color: var(--accent); color: var(--accent); }
+  .reading-primary { background: #285F79; color: white; border-color: #285F79; font-weight: 600; }
+  .reading-primary:hover { background: #1E4D64; color: white; }
+  .reading-control:disabled, .reading-menu button:disabled { opacity: .6; cursor: wait; }
+  .reading-more { position: relative; }
+  .reading-more > summary { list-style: none; gap: 5px; }
+  .reading-more > summary::-webkit-details-marker { display: none; }
+  .reading-more > summary::after {
+    content: ""; width: 5px; height: 5px; margin: -3px 1px 0 2px;
+    border-right: 1px solid; border-bottom: 1px solid; transform: rotate(45deg);
+  }
+  .reading-more[open] > summary { background: var(--soft); border-color: #BDCFD8; color: var(--accent); }
+  .reading-menu {
+    position: absolute; inset-inline-end: 0; top: calc(100% + 5px); z-index: 20;
+    min-width: min(180px, 72vw); border: 1px solid #D9E0E3; border-radius: 9px;
+    background: var(--card); padding: 4px; box-shadow: 0 8px 20px rgba(27,36,48,.14);
+  }
+  .reading-menu > * {
+    display: block; width: 100%; border: 0; border-radius: 5px; background: transparent;
+    padding: 7px 9px; color: var(--ink); font: 13px/1.45 var(--sans); text-align: left;
+    cursor: pointer; text-decoration: none;
+  }
+  .reading-menu > [hidden] { display: none; }
+  .reading-menu > :hover { background: var(--soft); }
+  .reading-menu > .reading-danger { color: #9A412E; }
+  .reading-menu > .reading-danger:hover { background: #FAEEE9; }
+  #readingCandidates :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .reading-feedback { margin: 8px 0 0; padding: 6px 8px; border-radius: 6px;
+    background: var(--soft); color: #255B75; font-size: 12px; line-height: 1.45; }
+  .reading-feedback[data-error] { background: var(--warnSoft); color: #864626; }
+  .reading-feedback:empty { display: none; }
   .lib-head {
     display: flex; align-items: center; justify-content: space-between;
     margin-bottom: 12px; gap: 14px;
@@ -1170,11 +1230,18 @@
 
   var readingFilter = "";
   var readingStates = {unread: "待读", reading: "在读", read: "已读"};
+  document.addEventListener("click", function (event) {
+    document.querySelectorAll(".reading-more[open]").forEach(function (details) {
+      if (!details.contains(event.target)) details.open = false;
+    });
+  });
+
   function renderReading(items) {
     var box = document.getElementById("readingCandidates");
     if (!box) {
       box = document.createElement("section");
       box.id = "readingCandidates";
+      box.setAttribute("aria-labelledby", "readingHeading");
       grid.before(box);
     }
     box.hidden = !items.length;
@@ -1196,6 +1263,7 @@
     var head = node("div");
     head.className = "reading-head";
     var filter = node("select");
+    filter.className = "reading-control";
     filter.setAttribute("aria-label", "按阅读状态筛选");
     filter.add(new Option("全部状态", ""));
     Object.entries(readingStates).forEach(function (entry) { filter.add(new Option(entry[1], entry[0])); });
@@ -1205,28 +1273,53 @@
       renderReading(items);
       document.querySelector("#readingCandidates .reading-head select").focus();
     });
-    head.append(node("h2", "待读论文"), filter);
+    var visible = items.filter(function (item) { return !readingFilter || item.reading_status === readingFilter; });
+    var heading = node("h2", "待读论文");
+    heading.id = "readingHeading";
+    var count = node("span", visible.length + " 篇");
+    count.className = "reading-count";
+    heading.append(count);
+    head.append(heading, filter);
     var list = node("ul");
     list.className = "reading-list";
-    var accessLabels = {open: "OpenAlex 标为开放获取（免费阅读）", not_indexed: "OpenAlex 未记录开放版本",
-                        unknown: "开放获取状态未知"};
-    items.filter(function (item) { return !readingFilter || item.reading_status === readingFilter; }).forEach(function (item) {
+    var accessLabels = {open: "可免费阅读", not_indexed: "未收录开放版本", unknown: "开放获取未知"};
+    visible.forEach(function (item) {
       var row = node("li");
+      row.className = "reading-card";
+      var currentStatus = item.reading_status || "unread";
       var status = node("select");
+      status.className = "reading-control";
       status.setAttribute("aria-label", item.title + " 的阅读状态");
       Object.entries(readingStates).forEach(function (entry) { status.add(new Option(entry[1], entry[0])); });
-      status.value = item.reading_status;
+      status.value = currentStatus;
+      status.dataset.status = currentStatus;
       var feedback = node("p");
+      feedback.className = "reading-feedback";
       feedback.setAttribute("role", "status");
       var actions = node("div");
       actions.className = "reading-actions";
-      function action(name, text, waiting, onSuccess) {
+      var details = node("details");
+      details.className = "reading-more";
+      var summary = node("summary", "更多");
+      summary.setAttribute("aria-label", item.title + " 的更多操作");
+      var menu = node("div");
+      menu.className = "reading-menu";
+      details.append(summary, menu);
+      details.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" && details.open) {
+          details.open = false;
+          summary.focus();
+          event.preventDefault();
+        }
+      });
+      function action(target, name, text, waiting, onSuccess) {
         var button = node("button", text);
         button.type = "button";
         button.addEventListener("click", function () {
           submit(name, {}, waiting, onSuccess || loadReports);
         });
-        actions.append(button);
+        if (target) target.append(button);
+        return button;
       }
       function submit(actionName, extra, waiting, onSuccess) {
         return perform("/api/reading-action", {
@@ -1235,9 +1328,14 @@
         }, waiting, onSuccess);
       }
       async function perform(path, options, waiting, onSuccess) {
+        if (details.open) {
+          details.open = false;
+          summary.focus();
+        }
         var controls = row.querySelectorAll("button, select, input");
         controls.forEach(function (control) { control.disabled = true; });
         feedback.textContent = waiting;
+        feedback.removeAttribute("data-error");
         try {
           var response = await fetch(path, Object.assign({method: "POST"}, options));
           var data = await response.json();
@@ -1245,51 +1343,77 @@
           feedback.textContent = "";
           onSuccess(data);
         } catch (error) {
-          status.value = item.reading_status;
+          status.value = currentStatus;
+          status.dataset.status = currentStatus;
+          feedback.setAttribute("data-error", "");
           feedback.textContent = error.message;
         } finally {
           controls.forEach(function (control) { control.disabled = false; });
         }
       }
       status.addEventListener("change", function () {
+        status.dataset.status = status.value;
         submit("status", {status: status.value}, "正在保存阅读状态…", loadReports);
       });
-      var title = node("p");
-      title.append(link("https://openalex.org/" + item.id, item.title, true),
-        " · " + [item.year, item.collection].filter(Boolean).join(" · "));
+      var title = node("h3");
+      var titleLink = link("https://openalex.org/" + item.id, item.title, true);
+      titleLink.className = "reading-title";
+      title.append(titleLink);
+      row.append(title);
+      var metaText = [item.year, item.collection].filter(Boolean).join(" · ");
+      if (metaText) {
+        var meta = node("p", metaText);
+        meta.className = "reading-meta";
+        row.append(meta);
+      }
       var access = item.access;
-      var accessText = access ? accessLabels[access.status] : "尚未检查开放获取状态";
-      if (access && access.status === "open" && !access.direct_pdf) {
-        accessText += access.landing ? " · 可尝试从全文页查找 PDF" : " · 暂无可用全文链接";
+      var chips = node("div");
+      chips.className = "reading-chips";
+      function chip(text, tone) {
+        var label = node("span", text);
+        label.className = "reading-chip";
+        label.dataset.tone = tone;
+        chips.append(label);
+        return label;
       }
-      if (access && access.direct_pdf && !item.local_pdf) accessText += " · 有 PDF 直链，待下载核验";
-      if (item.local_pdf) accessText += " · PDF 已保存" + (item.download_source ? " · " + item.download_source : "");
-      if (item.attached_pdf && !item.local_pdf) accessText += " · 原 PDF 文件已找不到";
-      row.append(title, node("p", accessText));
-      actions.append(status);
-      action("check", access ? "重新检查开放获取" : "检查开放获取", "正在查询 OpenAlex 全文位置…");
-      if (access && access.browser_url) actions.append(link(access.browser_url, "打开全文来源", true));
-      if (access && access.browser_pdf_url && access.browser_pdf_url !== access.browser_url && !item.local_pdf) {
-        actions.append(link(access.browser_pdf_url, "在浏览器打开 PDF 直链", true));
+      chip(access ? accessLabels[access.status] : "待查开放获取",
+        access && access.status === "open" ? "open" : "").title = "开放获取状态来自 OpenAlex";
+      if (item.local_pdf) chip("PDF 已保存", "pdf");
+      else if (item.attached_pdf) chip("PDF 文件缺失", "warn");
+      else if (access && access.direct_pdf) chip("有 PDF 直链", "pdf");
+      row.append(chips);
+      if (item.local_pdf && item.download_source) {
+        var source = node("p", item.download_source);
+        source.className = "reading-source";
+        row.append(source);
       }
+
+      var primary = item.matching_report
+        ? link("/report?file=" + encodeURIComponent(item.matching_report), "打开报告") : null;
       var localUrl = "/api/reading-pdf?work=" + encodeURIComponent(item.id);
+      var canDownload = access && (access.direct_pdf || (access.status === "open" && access.landing));
       if (item.local_pdf) {
-        actions.append(link(localUrl, "查看本地 PDF", true));
+        menu.append(link(localUrl, "查看本地 PDF", true));
         var copy = link(localUrl, "另存 PDF");
         copy.download = item.local_pdf;
-        actions.append(copy);
-        if (!item.matching_report) {
-          action("prepare", "开始分析", "正在检测 PDF 类型…", function (data) {
+        menu.append(copy);
+        if (!primary) {
+          primary = action(null, "prepare", "开始分析", "正在检测 PDF 类型…", function (data) {
             state.file = data.file;
             state.pendingFile = {name: item.title, work: item.id};
             showConfirm(data.detect || {}, state.pendingFile);
           });
         }
-      } else {
-        if (access && (access.direct_pdf || (access.status === "open" && access.landing))) {
-          action("download", "下载并保存 PDF", "正在查找并下载公开 PDF，来源较慢时需要等待…");
-        }
+      } else if (canDownload) {
+        var download = action(primary ? menu : null, "download", "下载 PDF",
+          "正在查找并下载公开 PDF，来源较慢时需要等待…");
+        if (!primary) primary = download;
       }
+      if (access && access.browser_url) menu.append(link(access.browser_url, "打开全文来源", true));
+      if (access && access.browser_pdf_url && access.browser_pdf_url !== access.browser_url && !item.local_pdf) {
+        menu.append(link(access.browser_pdf_url, "在浏览器打开 PDF 直链", true));
+      }
+      action(menu, "check", access ? "重新检查开放获取" : "检查开放获取", "正在查询 OpenAlex 全文位置…");
       var previous = item.attached_pdf || "";
       var archiveNote = item.attached_report ? "旧报告将移入回收站。" : "";
       var picker = node("input");
@@ -1312,22 +1436,30 @@
           {body: file},
           previous ? "正在校验并更换 PDF…" : "正在校验并保存 PDF…", loadReports);
       });
-      actions.append(importPdf, picker);
+      if (primary) menu.append(importPdf);
+      else primary = importPdf;
+      row.append(picker);
       if (previous) {
         var detach = node("button", "解除 PDF 关联");
         detach.type = "button";
+        detach.className = "reading-danger";
         detach.addEventListener("click", function () {
           if (!window.confirm("解除这篇论文与当前 PDF 的关联？本机 PDF 文件会保留。" + archiveNote)) return;
           submit("detach", {previous: previous}, "正在解除关联…", loadReports);
         });
-        actions.append(detach);
+        menu.append(detach);
       }
-      if (item.matching_report) actions.append(link("/report?file=" + encodeURIComponent(item.matching_report),
-        "打开本地报告"));
-      row.append(actions, feedback);
+      primary.className = "reading-control reading-primary";
+      actions.append(primary, details);
+      var footer = node("div");
+      footer.className = "reading-footer";
+      footer.append(status, actions);
+      row.append(footer, feedback);
       list.append(row);
     });
-    box.replaceChildren(head, list.childElementCount ? list : node("p", "此状态下没有论文。"));
+    var emptyReading = node("p", "此状态下没有论文。");
+    emptyReading.className = "empty";
+    box.replaceChildren(head, list.childElementCount ? list : emptyReading);
   }
 
   function renderReports(data) {
