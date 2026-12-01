@@ -1,5 +1,6 @@
 import json
 import socket
+import sqlite3
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from threading import Thread
@@ -89,8 +90,9 @@ def test_reading_status_and_pdf_reuse_the_same_work_across_collections(tmp_path,
         blob = document.tobytes()
     downloads = []
 
-    def download(urls, landing):
+    def download(urls, landing, alternatives):
         assert landing == loc["landing_page_url"]
+        assert alternatives == [landing]
         downloads.extend(urls)
         return blob, "papers.example"
 
@@ -134,7 +136,9 @@ def test_download_uses_only_open_locations_and_rejects_nonpublic_addresses(monke
     closed = {"open_access": {"is_oa": False}, "locations": [
         {"is_oa": False, "pdf_url": "https://publisher.example/subscriber.pdf"}
     ]}
-    assert reading_pdf.access_summary(closed) == {"status": "not_indexed", "landing": "", "pdf_urls": []}
+    assert reading_pdf.access_summary(closed) == {
+        "status": "not_indexed", "landing": "", "pdf_urls": [], "landing_urls": [],
+    }
     with pytest.raises(reading_pdf.PDFUnavailable, match="未提供"):
         reading_pdf.download_public_pdf([])
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: [
@@ -173,3 +177,108 @@ def test_login_page_download_failure_keeps_browser_import_as_fallback(monkeypatc
                         lambda *args: (False, b'<a href="/login">Sign in</a>', landing))
     with pytest.raises(reading_pdf.PDFUnavailable, match="导入已下载 PDF"):
         reading_pdf.download_public_pdf([], landing)
+
+
+def _document(text):
+    with fitz.open() as document:
+        document.new_page().insert_text((72, 72), text)
+        return document.tobytes()
+
+
+def test_replace_and_detach_keep_files_and_archive_only_the_linked_report(tmp_path, monkeypatch):
+    first, second = _document("Wrong study"), _document("Correct study")
+    with workbench(tmp_path) as (state, call):
+        state.reading.save({"id": "W456", "title": "Correct study"}, "待读")
+        url = "/api/reading-pdf?work=W456"
+        status, data = call(url, first)
+        assert status == 200
+        old = data["file"]
+        report = state.out_dir / "openalex-W456.json"
+        report.write_text('{"paper_title":"Wrong study"}', encoding="utf-8")
+        report.with_suffix(".md").write_text("archived text", encoding="utf-8")
+        replacement = url + "&previous=" + old + "&name=correct.pdf"
+        assert call(replacement, b"<html>invalid</html>")[0] == 400
+        assert call(url) == (200, first) and report.is_file()
+        assert call(url, second)[0] == 400
+
+        def failed_write(*args):
+            raise sqlite3.OperationalError("simulated write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(state.reading, "write_pdf", failed_write)
+            assert call(replacement, second)[0] == 500
+            assert call(url) == (200, first) and report.is_file()
+            assert list(state.pdf_dir.glob("*.pdf")) == [state.pdf_dir / old]
+            assert not state.trash_list()
+
+        status, data = call(replacement, second)
+        assert status == 200 and data["file"] != old
+        assert call(url) == (200, second)
+        assert (state.pdf_dir / old).read_bytes() == first and not report.exists()
+        assert state.trash_list() == [{"file": report.name, "count": 1}]
+        item = call("/api/reports")[1]["reading"][0]
+        assert "matching_report" not in item
+        assert item["download_source"] == "本机导入 · correct.pdf"
+        assert call("/api/start?work=W456&file=" + old, {})[0] == 400
+        assert call(replacement, first)[0] == 400
+        assert call("/api/reading-action", {
+            "action": "detach", "previous": data["file"], "work": "W456",
+        })[0] == 200
+        assert call(url)[0] == 404
+        assert (state.pdf_dir / data["file"]).read_bytes() == second
+        assert state.restore_report(report.name) == 2
+        assert report.read_text(encoding="utf-8") == '{"paper_title":"Wrong study"}'
+
+
+def test_download_falls_back_to_indexed_repository_and_its_pdf_button(monkeypatch):
+    publisher = "https://publisher.example/a"
+    repo = "https://repo.example/record/a"
+    link = "https://repo.example/files/a"
+    pdf = _document("Public repository version")
+    attempted = []
+
+    def fetch(url, deadline, referrer=""):
+        attempted.append(url)
+        if url == publisher:
+            raise reading_pdf.PDFUnavailable("全文来源返回 HTTP 403")
+        if url == repo:
+            return False, b'<a href="/files/a" aria-label="Download PDF">Download PDF</a>', repo
+        assert url == link
+        return True, pdf, link
+
+    monkeypatch.setattr(reading_pdf, "_fetch_candidate", fetch)
+    assert reading_pdf.download_public_pdf([], publisher, [publisher, repo]) == (pdf, "repo.example")
+    assert attempted == [publisher, repo, link]
+
+
+def test_download_tunnels_to_validated_ip_when_direct_connection_fails(monkeypatch):
+    from time import monotonic
+
+    calls = []
+
+    class TLS:
+        def wrap_socket(self, raw, *, server_hostname):
+            calls.append(server_hostname)
+            return raw
+
+    class Socket:
+        def settimeout(self, value):
+            assert value > 0
+
+    def direct(*args, **kwargs):
+        raise TimeoutError
+
+    result = Socket()
+    monkeypatch.setattr(reading_pdf, "_public_addresses", lambda host: ["8.8.8.8"])
+    monkeypatch.setattr(reading_pdf, "proxy_bypass", lambda host: False)
+    monkeypatch.setattr(reading_pdf, "getproxies", lambda: {"https": "http://proxy.example:8080"})
+    monkeypatch.setattr(reading_pdf.ssl, "create_default_context", TLS)
+    monkeypatch.setattr(socket, "create_connection", direct)
+
+    def proxy(configuration, address, timeout):
+        calls.append((configuration.hostname, address))
+        return result
+
+    monkeypatch.setattr(reading_pdf, "_proxy_socket", proxy)
+    assert reading_pdf._open_https("repo.example", monotonic() + 10) is result
+    assert calls == [("proxy.example", "8.8.8.8"), "repo.example"]

@@ -159,8 +159,12 @@ class ReadingCandidates:
 
     def record_pdf(self, identifier: str, name: str, source: str) -> None:
         with closing(sqlite3.connect(self.db)) as conn, conn:
-            conn.execute("""
-                INSERT INTO reading_work_state (work_id, local_pdf, download_source) VALUES (?, ?, ?)
-                ON CONFLICT(work_id) DO UPDATE
-                SET local_pdf = excluded.local_pdf, download_source = excluded.download_source
-            """, (identifier, name, source))
+            self.write_pdf(conn, identifier, name, source)
+
+    @staticmethod
+    def write_pdf(conn, identifier: str, name: str, source: str) -> None:
+        conn.execute("""
+            INSERT INTO reading_work_state (work_id, local_pdf, download_source) VALUES (?, ?, ?)
+            ON CONFLICT(work_id) DO UPDATE
+            SET local_pdf = excluded.local_pdf, download_source = excluded.download_source
+        """, (identifier, name, source))

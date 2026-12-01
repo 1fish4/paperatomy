@@ -917,7 +917,8 @@
     showTask({name: file.name || state.file, status: "running",
               stage: "开始分析", detail: ""});
     fetch("/api/start?file=" + encodeURIComponent(state.file) +
-          "&template=" + state.tpl + "&lang=" + state.lang,
+          "&template=" + state.tpl + "&lang=" + state.lang +
+          (file.work ? "&work=" + encodeURIComponent(file.work) : ""),
           {method: "POST"})
       .then(function (r) { return r.json().catch(function () { return {ok: false, error: "HTTP " + r.status}; }); })
       .then(function (data) {
@@ -1263,10 +1264,14 @@
       }
       if (access && access.direct_pdf && !item.local_pdf) accessText += " · 有 PDF 直链，待下载核验";
       if (item.local_pdf) accessText += " · PDF 已保存" + (item.download_source ? " · " + item.download_source : "");
+      if (item.attached_pdf && !item.local_pdf) accessText += " · 原 PDF 文件已找不到";
       row.append(title, node("p", accessText));
       actions.append(status);
       action("check", access ? "重新检查开放获取" : "检查开放获取", "正在查询 OpenAlex 全文位置…");
       if (access && access.browser_url) actions.append(link(access.browser_url, "打开全文来源", true));
+      if (access && access.browser_pdf_url && access.browser_pdf_url !== access.browser_url && !item.local_pdf) {
+        actions.append(link(access.browser_pdf_url, "在浏览器打开 PDF 直链", true));
+      }
       var localUrl = "/api/reading-pdf?work=" + encodeURIComponent(item.id);
       if (item.local_pdf) {
         actions.append(link(localUrl, "查看本地 PDF", true));
@@ -1276,32 +1281,46 @@
         if (!item.matching_report) {
           action("prepare", "开始分析", "正在检测 PDF 类型…", function (data) {
             state.file = data.file;
-            state.pendingFile = {name: item.title};
+            state.pendingFile = {name: item.title, work: item.id};
             showConfirm(data.detect || {}, state.pendingFile);
           });
         }
       } else {
         if (access && (access.direct_pdf || (access.status === "open" && access.landing))) {
-          action("download", "下载并保存 PDF", "正在查找并核验公开 PDF…");
+          action("download", "下载并保存 PDF", "正在查找并下载公开 PDF，来源较慢时需要等待…");
         }
-        var picker = node("input");
-        picker.type = "file";
-        picker.accept = ".pdf,application/pdf";
-        picker.hidden = true;
-        var importPdf = node("button", "导入已下载 PDF");
-        importPdf.type = "button";
-        importPdf.addEventListener("click", function () { picker.click(); });
-        picker.addEventListener("change", function () {
-          var file = picker.files[0];
-          picker.value = "";
-          if (!file) return;
-          if (!/\.pdf$/i.test(file.name)) {
-            feedback.textContent = "请选择 PDF 文件。";
-            return;
-          }
-          perform(localUrl, {body: file}, "正在校验并保存 PDF…", loadReports);
+      }
+      var previous = item.attached_pdf || "";
+      var archiveNote = item.attached_report ? "旧报告将移入回收站。" : "";
+      var picker = node("input");
+      picker.type = "file";
+      picker.accept = ".pdf,application/pdf";
+      picker.hidden = true;
+      var importPdf = node("button", previous ? "更换 PDF" : "导入已下载 PDF");
+      importPdf.type = "button";
+      importPdf.addEventListener("click", function () { picker.click(); });
+      picker.addEventListener("change", function () {
+        var file = picker.files[0];
+        picker.value = "";
+        if (!file) return;
+        if (!/\.pdf$/i.test(file.name)) {
+          feedback.textContent = "请选择 PDF 文件。";
+          return;
+        }
+        if (previous && !window.confirm("将当前 PDF 更换为「" + file.name + "」？" + archiveNote)) return;
+        perform(localUrl + "&previous=" + encodeURIComponent(previous) + "&name=" + encodeURIComponent(file.name),
+          {body: file},
+          previous ? "正在校验并更换 PDF…" : "正在校验并保存 PDF…", loadReports);
+      });
+      actions.append(importPdf, picker);
+      if (previous) {
+        var detach = node("button", "解除 PDF 关联");
+        detach.type = "button";
+        detach.addEventListener("click", function () {
+          if (!window.confirm("解除这篇论文与当前 PDF 的关联？本机 PDF 文件会保留。" + archiveNote)) return;
+          submit("detach", {previous: previous}, "正在解除关联…", loadReports);
         });
-        actions.append(importPdf, picker);
+        actions.append(detach);
       }
       if (item.matching_report) actions.append(link("/report?file=" + encodeURIComponent(item.matching_report),
         "打开本地报告"));

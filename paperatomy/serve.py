@@ -36,6 +36,7 @@ _RE_SURVEY_HINT = __import__("re").compile(
     r"\b(a\s+)?(survey|systematic\s+review|literature\s+review)\b",
     __import__("re").I)
 import threading
+import contextlib
 import time
 import os
 import urllib.parse
@@ -400,14 +401,17 @@ class _State:
         candidates = [item for item in candidates if (not col or col == item["collection"])
                       and (not q or q.casefold() in item["title"].casefold())]
         for item in candidates:
+            item["attached_pdf"] = item.get("local_pdf", "")
             if self.reading_pdf_path(item) is None:
                 item["local_pdf"] = ""
                 item["download_source"] = ""
             if item.get("access"):
                 access = item["access"]
-                browser_url = access["landing"] or next(iter(access["pdf_urls"]), "")
+                browser_pdf_url = next(iter(access["pdf_urls"]), "")
+                browser_url = access["landing"] or browser_pdf_url
                 item["access"] = {"status": access["status"], "landing": access["landing"],
-                                  "browser_url": browser_url, "direct_pdf": bool(access["pdf_urls"])}
+                                  "browser_url": browser_url, "browser_pdf_url": browser_pdf_url,
+                                  "direct_pdf": bool(access["pdf_urls"])}
         self.link_reading_reports(candidates)
         return {"reports": [dict(r) for r in rows], "total": total,
                 "page": page, "pages": pages,
@@ -427,34 +431,43 @@ class _State:
         finally:
             conn.close()
         for item in candidates:
-            saved = item.get("local_pdf")
-            if saved and (report := self.report_path(Path(saved).with_suffix(".json").name)):
-                item["matching_report"] = report.name
+            saved = item.get("attached_pdf") or item.get("local_pdf")
+            if saved:
+                report = self.report_path(Path(saved).with_suffix(".json").name)
+                if report:
+                    item["matching_report"] = report.name
+                    item["attached_report"] = report.name
                 continue
             matches = titles.get(" ".join(item["title"].casefold().split()), [])
             if len(matches) == 1 and self.report_path(matches[0]):
                 item["matching_report"] = matches[0]
 
-    def delete_report(self, file: str) -> int:
+    def delete_report(self, file: str, *, reading_change: tuple[str, str, str] | None = None) -> int:
         """删除 = 移入回收站（out/.trash/，可在诊断面板恢复）。"""
         path = self.report_path(file)
         if path is None:
             raise ValueError("报告不存在或路径不合法")
         trash = self.out_dir / ".trash"
         trash.mkdir(exist_ok=True)
-        n = 0
-        for ext in (".json", ".md", ".html"):
-            f = path.with_suffix(ext)
-            if f.exists():
-                f.rename(trash / ("%s~%d%s" % (path.stem, int(time.time()),
-                                               ext)))
-                n += 1
-        conn = self._db()
-        conn.execute("DELETE FROM reports WHERE file=?", (file,))
-        conn.commit()
-        conn.close()
+        moved = []
+        stamp = time.time_ns()
+        try:
+            with contextlib.closing(self._db()) as conn, conn:
+                for ext in (".json", ".md", ".html"):
+                    original = path.with_suffix(ext)
+                    if original.exists():
+                        archived = trash / f"{path.stem}~{stamp}{ext}"
+                        original.rename(archived)
+                        moved.append((original, archived))
+                conn.execute("DELETE FROM reports WHERE file=?", (file,))
+                if reading_change is not None:
+                    self.reading.write_pdf(conn, *reading_change)
+        except (OSError, sqlite3.Error):
+            for original, archived in reversed(moved):
+                archived.rename(original)
+            raise
         _LOG.info("report -> trash: %s", file)
-        return n
+        return len(moved)
 
     def trash_list(self) -> list:
         """回收站里的报告（按原文件名聚合）。"""
@@ -1129,10 +1142,29 @@ class _Handler(BaseHTTPRequestHandler):
                     pdf = self.state.reading_pdf_path(item)
                     if pdf is None:
                         access = item.get("access") or {}
+                        if "landing_urls" not in access:
+                            try:
+                                work = fetch_work(identifier, access=True)
+                            except LookupError:
+                                pass
+                            else:
+                                access = access_summary(work)
+                                store.update_access({**_summary(work), "access": access})
                         landing = access.get("landing", "") if access.get("status") == "open" else ""
-                        blob, source = download_public_pdf(access.get("pdf_urls", []), landing)
+                        blob, source = download_public_pdf(access.get("pdf_urls", []), landing,
+                                                           access.get("landing_urls", ()))
                         pdf = self._save_reading_pdf(identifier, blob, source)
                     result["file"] = pdf.name
+                finally:
+                    lock.release()
+            elif action == "detach":
+                lock = self.state.reading_download
+                if not lock.acquire(blocking=False):
+                    self._json({"ok": False, "error": "正在下载或导入 PDF，请稍后重试"}, 409)
+                    return
+                try:
+                    item = store.get(identifier)
+                    self._replace_reading_pdf(item, body.get("previous"), None)
                 finally:
                     lock.release()
             elif action == "prepare":
@@ -1157,7 +1189,30 @@ class _Handler(BaseHTTPRequestHandler):
         self.state.reading.record_pdf(identifier, pdf.name, source)
         return pdf
 
-    def _import_reading_pdf(self, identifier: str) -> None:
+    def _replace_reading_pdf(self, item: dict, previous, blob: bytes | None, source: str = "") -> Path | None:
+        identifier = item["id"]
+        current = item["local_pdf"]
+        if previous != current:
+            raise ValueError("关联文件已变化，请刷新待读列表后重试")
+        with self.state.report_updates:
+            running = self.state.tasks.get(self.state.running)
+            if current and running is not None and running.name == current:
+                raise ValueError("当前 PDF 正在分析，请等任务结束后再更换或解除关联")
+            pdf = self.state.save_upload(f"openalex-{identifier}.pdf", blob) if blob is not None else None
+            change = (identifier, pdf.name if pdf else "", source if pdf else "")
+            old_report = Path(current).with_suffix(".json").name if current else ""
+            try:
+                if self.state.report_path(old_report) is not None:
+                    self.state.delete_report(old_report, reading_change=change)
+                else:
+                    self.state.reading.record_pdf(*change)
+            except (OSError, sqlite3.Error):
+                if pdf is not None:
+                    pdf.unlink(missing_ok=True)
+                raise
+            return pdf
+
+    def _import_reading_pdf(self, identifier: str, previous: str = "", name: str = "") -> None:
         origin = self.headers.get("Origin")
         if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
             self._json({"ok": False, "error": "请从本机待读列表导入 PDF"}, 403)
@@ -1177,9 +1232,10 @@ class _Handler(BaseHTTPRequestHandler):
             if len(blob) != length:
                 raise ValueError("PDF 上传未完成，请重试")
             verify_pdf(blob)
-            pdf = self.state.reading_pdf_path(item)
-            if pdf is None:
-                pdf = self._save_reading_pdf(item["id"], blob, "本机导入")
+            filename = Path(name.replace("\\", "/")).name[:160]
+            filename = re.sub(r"[\x00-\x1f]", "", filename)
+            source = f"本机导入 · {filename}" if filename else "本机导入"
+            pdf = self._replace_reading_pdf(item, previous, blob, source)
             self._json({"ok": True, "file": pdf.name})
         except ValueError as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
@@ -1831,7 +1887,7 @@ class _Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/reading-pdf" and self.workbench:
-            self._import_reading_pdf(params.get("work", ""))
+            self._import_reading_pdf(params.get("work", ""), params.get("previous", ""), params.get("name", ""))
             return
 
         if path == "/api/discovery-translation" and self.workbench:
@@ -2032,7 +2088,11 @@ class _Handler(BaseHTTPRequestHandler):
             task = Task(id=uuid.uuid4().hex[:12],
                         name=Path(file).name,
                         template=template, lang=lang)
-            self.state.start_task(task, pdf)
+            with self.state.report_updates:
+                identifier = params.get("work")
+                if identifier and self.state.reading_pdf_path(self.state.reading.get(identifier)) != pdf.resolve():
+                    raise ValueError("此待读条目的 PDF 已更换，请重新点击「开始分析」")
+                self.state.start_task(task, pdf)
             self._json({"ok": True, "task": task.public()})
         except Exception as exc:  # noqa: BLE001
             self._json({"ok": False, "error": str(exc)}, 400)

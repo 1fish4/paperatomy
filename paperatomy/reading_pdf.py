@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import http.client
+import base64
 import ipaddress
 import socket
 import ssl
 import time
+import re
 from html.parser import HTMLParser
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.request import getproxies, proxy_bypass
 
 MAX_BYTES = 40 * 1024 * 1024
 MAX_SOURCES = 3
 MAX_HTML_BYTES = 256 * 1024
+SOURCE_SECONDS = 45
+TOTAL_SECONDS = 95
 _REDIRECTS = {301, 302, 303, 307, 308}
 
 
@@ -40,15 +45,19 @@ def access_summary(work):
     best = work.get("best_oa_location") or {}
     locations = [best, *(work.get("locations") or [])]
     direct = []
-    landing = ""
+    landings = []
     for location in locations:
         if not isinstance(location, dict) or location.get("is_oa") is not True:
             continue
-        landing = landing or _web_url(location.get("landing_page_url"))
+        landing = _web_url(location.get("landing_page_url"))
+        if landing and landing not in landings:
+            landings.append(landing)
         pdf = _web_url(location.get("pdf_url"))
         if pdf and pdf not in direct:
             direct.append(pdf)
     oa_url = _web_url(access.get("oa_url")) if access.get("is_oa") is True else ""
+    if oa_url and oa_url not in landings:
+        landings.append(oa_url)
     if oa_url and urlsplit(oa_url).path.lower().endswith(".pdf") and oa_url not in direct:
         direct.append(oa_url)
     if access.get("is_oa") is True or any(
@@ -59,7 +68,8 @@ def access_summary(work):
         status = "not_indexed"
     else:
         status = "unknown"
-    return {"status": status, "landing": landing or oa_url, "pdf_urls": direct[:MAX_SOURCES]}
+    return {"status": status, "landing": next(iter(landings), ""), "landing_urls": landings[:MAX_SOURCES],
+            "pdf_urls": direct[:MAX_SOURCES]}
 
 
 def _public_addresses(host):
@@ -77,11 +87,11 @@ def _public_addresses(host):
     return addresses
 
 
-def _remaining(deadline):
+def _remaining(deadline, cap=8.0):
     delay = deadline - time.monotonic()
     if delay <= 0:
         raise TimeoutError("获取 PDF 超时")
-    return min(delay, 8.0)
+    return min(delay, cap)
 
 
 def _open_https(host, deadline):
@@ -89,24 +99,52 @@ def _open_https(host, deadline):
     # original hostname. This keeps DNS re-resolution from changing the target.
     context = ssl.create_default_context()
     addresses = _public_addresses(host)
+    proxy = getproxies().get("https", "") if not proxy_bypass(host) else ""
+    tunnel = urlsplit(proxy if "://" in proxy else "http://" + proxy)
     for address in addresses[:4]:
-        try:
-            raw = socket.create_connection((address, 443), timeout=_remaining(deadline))
+        methods = [False, True] if tunnel.scheme == "http" and tunnel.hostname and ":" not in address else [False]
+        for use_proxy in methods:
             try:
-                raw.settimeout(_remaining(deadline))
-                return context.wrap_socket(raw, server_hostname=host)
-            except (OSError, ValueError):
-                raw.close()
-                raise
-        except OSError:
-            continue
-    raise PDFUnavailable("无法连接全文来源")
+                if use_proxy:
+                    raw = _proxy_socket(tunnel, address, _remaining(deadline))
+                else:
+                    raw = socket.create_connection((address, 443),
+                                                   timeout=min(4.0, _remaining(deadline)) if len(methods) > 1
+                                                   else _remaining(deadline))
+                try:
+                    raw.settimeout(_remaining(deadline))
+                    return context.wrap_socket(raw, server_hostname=host)
+                except (OSError, ValueError):
+                    raw.close()
+                    raise
+            except (OSError, ValueError, http.client.HTTPException):
+                continue
+    raise PDFUnavailable("无法建立 HTTPS 连接")
+
+
+def _proxy_socket(proxy, address, timeout):
+    # The proxy tunnels to the already-checked public address, not a hostname
+    # that it could resolve to a different destination.
+    headers = {}
+    if proxy.username is not None:
+        credentials = unquote(proxy.username) + ":" + unquote(proxy.password or "")
+        headers["Proxy-Authorization"] = "Basic " + base64.b64encode(credentials.encode()).decode("ascii")
+    connection = http.client.HTTPConnection(proxy.hostname, proxy.port or 80, timeout=timeout)
+    try:
+        connection.set_tunnel(address, 443, headers=headers)
+        connection.connect()
+        sock, connection.sock = connection.sock, None
+        return sock
+    finally:
+        connection.close()
 
 
 class _PDFLinks(HTMLParser):
     def __init__(self):
         super().__init__()
         self.links = []
+        self.buttons = []
+        self.anchor = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -115,6 +153,23 @@ class _PDFLinks(HTMLParser):
         elif (tag == "link" and "alternate" in (attrs.get("rel") or "").lower().split()
               and (attrs.get("type") or "").lower() == "application/pdf"):
             self.links.append(attrs.get("href"))
+        elif tag == "a":
+            labels = [attrs.get(key) or "" for key in ("aria-label", "title")]
+            self.anchor = (attrs.get("href"), labels, "")
+
+    def handle_data(self, data):
+        if self.anchor is not None:
+            url, labels, label = self.anchor
+            self.anchor = (url, labels, (label + " " + data)[:400])
+
+    def handle_endtag(self, tag):
+        if tag == "a" and self.anchor is not None:
+            url, labels, label = self.anchor
+            self.anchor = None
+            pattern = (r"(?i)(?:pdf|(?:download|view|read|full\s*text)\s*(?:the\s*)?(?:full\s*text\s*)?pdf|"
+                       r"(?:(?:下载|查看|阅读)\s*(?:全文\s*)?PDF|PDF\s*下载))(?:\s*\([^)]{1,35}\))?")
+            if any(re.fullmatch(pattern, text.strip()) for text in [*labels, label]):
+                self.buttons.append(url)
 
 
 def _fetch_candidate(url, deadline, referrer=""):
@@ -138,6 +193,7 @@ def _fetch_candidate(url, deadline, referrer=""):
                 "User-Agent": "Paperatomy (open-source paper reader)",
                 "Accept": "application/pdf, application/octet-stream;q=0.9, text/html;q=0.8",
                 "Accept-Encoding": "identity",
+                "Connection": "close",
             }
             if _web_url(referrer) and urlsplit(referrer).hostname == parts.hostname:
                 referrer_path = quote(urlsplit(referrer).path or "/", safe="/%:@!$&'()*+,;=-._~")
@@ -152,13 +208,14 @@ def _fetch_candidate(url, deadline, referrer=""):
                 mime = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
                 content = bytearray(response.read(5))
                 is_pdf = content.startswith(b"%PDF-")
-                if not is_pdf and mime not in {"text/html", "application/xhtml+xml", ""}:
+                if (not is_pdf and not bytes(content).lstrip().startswith(b"<")
+                        and mime not in {"text/html", "application/xhtml+xml", ""}):
                     raise PDFUnavailable("全文来源返回的内容不是 PDF")
                 limit = MAX_BYTES if is_pdf else MAX_HTML_BYTES
                 if is_pdf and response.length is not None and response.length + len(content) > limit:
                     raise PDFUnavailable("PDF 超过 40 MB 上限")
-                while is_pdf or len(content) < limit:
-                    connection.settimeout(_remaining(deadline))
+                while not response.isclosed() and (is_pdf or len(content) < limit):
+                    connection.settimeout(_remaining(deadline, cap=15.0 if is_pdf else 8.0))
                     remaining = 65536 if is_pdf else min(65536, limit - len(content))
                     data = response.read1(remaining)
                     if not data:
@@ -172,6 +229,15 @@ def _fetch_candidate(url, deadline, referrer=""):
         finally:
             conn.close()
     raise PDFUnavailable("全文链接重定向次数过多")
+
+
+def _fetch_with_retry(url, deadline, referrer):
+    try:
+        return _fetch_candidate(url, deadline, referrer)
+    except (OSError, http.client.HTTPException):
+        if deadline - time.monotonic() < 1.0:
+            raise
+        return _fetch_candidate(url, deadline, referrer)
 
 
 def verify_pdf(blob):
@@ -188,36 +254,47 @@ def verify_pdf(blob):
     raise ValueError("PDF 没有可读取的页面")
 
 
-def download_public_pdf(urls, landing=""):
-    candidates = list(dict.fromkeys([*urls[:MAX_SOURCES], *([landing] if landing else [])]))
+def download_public_pdf(urls, landing="", alternatives=()):
+    candidates = list(dict.fromkeys([*urls[:1], landing, *urls[1:2],
+                                     *alternatives[:MAX_SOURCES], *urls[2:MAX_SOURCES]]))
+    candidates = [candidate for candidate in candidates if candidate]
     if not candidates:
         raise PDFUnavailable("OpenAlex 未提供可尝试的开放 PDF 来源。")
     tried = set()
     reasons = []
+    end_time = time.monotonic() + TOTAL_SECONDS
     for first in candidates:
         if first in tried:
             continue
+        if time.monotonic() >= end_time:
+            break
         tried.add(first)
-        deadline = time.monotonic() + 14.0
+        deadline = min(end_time, time.monotonic() + SOURCE_SECONDS)
         try:
-            is_pdf, content, final_url = _fetch_candidate(first, deadline, landing)
+            is_pdf, content, final_url = _fetch_with_retry(first, deadline, landing)
             if not is_pdf:
                 page = _PDFLinks()
                 page.feed(content.decode("utf-8", errors="replace"))
-                links = (_web_url(urljoin(final_url, href.strip())) for href in page.links
+                page.close()
+                declared = page.links or list(dict.fromkeys(page.buttons))
+                if not page.links and len(declared) != 1:
+                    declared = []
+                links = (_web_url(urljoin(final_url, href.strip())) for href in declared
                          if isinstance(href, str) and 0 < len(href.strip()) <= 2500)
                 link = next((url for url in links if url and url not in tried), "")
                 if not link:
                     raise PDFUnavailable("全文网页未标明公开 PDF 链接")
                 tried.add(link)
-                is_pdf, content, final_url = _fetch_candidate(link, deadline, final_url)
+                is_pdf, content, final_url = _fetch_with_retry(link, deadline, final_url)
                 if not is_pdf:
                     raise PDFUnavailable("网页提供的链接仍返回网页")
             verify_pdf(content)
             return content, urlsplit(final_url).hostname
         except (PDFUnavailable, ValueError) as exc:
-            reasons.append(str(exc))
+            reasons.append(f"{urlsplit(first).hostname or '全文来源'}：{exc}")
+        except socket.gaierror:
+            reasons.append(f"{urlsplit(first).hostname or '全文来源'}：无法解析域名")
         except (OSError, http.client.HTTPException):
-            reasons.append("无法连接来源或下载超时")
-    reason = "、".join(dict.fromkeys(reasons[:2]))
+            reasons.append(f"{urlsplit(first).hostname or '全文来源'}：无法连接或下载超时")
+    reason = "；".join(dict.fromkeys(reasons)) or "在等待时间内未取得 PDF"
     raise PDFUnavailable(f"{reason}。可在浏览器下载，然后点「导入已下载 PDF」。")
