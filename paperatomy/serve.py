@@ -1344,13 +1344,14 @@ class _Handler(BaseHTTPRequestHandler):
         if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
             self._json({"ok": False, "error": "请从本机工作台操作综述项目"}, 403)
             return
-        from .review_draft import MAX_PAPERS, MIN_PAPERS, draft_review, rewrite_paragraph, review_to_markdown
+        from .review_draft import (MAX_PAPERS, MIN_PAPERS, draft_review, review_to_markdown,
+                                   review_word_count, rewrite_paragraph, validate_target_words)
         from .review_projects import ReviewConflict, apply_edits
 
         cfg = self.cfg or load_config()
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 160000 or self.headers.get_content_type() != "application/json":
+            if not 0 < length <= 320000 or self.headers.get_content_type() != "application/json":
                 raise ValueError("请求格式无效")
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
@@ -1372,6 +1373,9 @@ class _Handler(BaseHTTPRequestHandler):
                 return
             files = payload.get("files")
             question = payload.get("question")
+            saved_target = project["target_words"] if project is not None else None
+            target_words = payload.get("target_words", saved_target)
+            validate_target_words(target_words)
             saving = path == "/api/review-projects"
             minimum = 0 if saving else MIN_PAPERS
             if (not isinstance(files, list) or not minimum <= len(files) <= MAX_PAPERS
@@ -1390,23 +1394,25 @@ class _Handler(BaseHTTPRequestHandler):
                     raise ValueError("找不到新增的论文报告，请刷新后重选")
                 draft = apply_edits(project["draft"] if project else None, payload.get("edits"))
                 if draft is not None:
-                    draft = {**draft, "markdown": review_to_markdown(draft)}
+                    draft = {**draft, "markdown": review_to_markdown(draft),
+                             "word_count": review_word_count(draft["sections"])}
                 saved = store.save(title.strip(), question, files, draft, project_id=project_id,
-                                   revision=project["revision"] if project else None)
+                                   revision=project["revision"] if project else None, target_words=target_words)
                 self._json({"ok": True, **saved, "draft": draft})
                 return
-            if project is not None and (question != project["question"] or files != project["files"]):
-                raise ValueError("请先保存研究问题和所选论文")
+            if project is not None and (question != project["question"] or files != project["files"]
+                                        or (saved_target is not None and target_words != saved_target)):
+                raise ValueError("请先保存研究问题、所选论文和目标篇幅")
             items = []
             for file in files:
                 report_path, data = self._lab_profile(file)
                 pdf = report_path.stem if (self.state.pdf_dir / (report_path.stem + ".pdf")).is_file() else None
                 items.append((file, pdf, data))
-            draft = draft_review(question, items, cfg, self.state.pdf_dir)
+            draft = draft_review(question, items, cfg, self.state.pdf_dir, target_words=target_words)
             saved = {}
             if project is not None:
                 saved = store.save(project["title"], question, files, draft, project_id=project_id,
-                                   revision=project["revision"])
+                                   revision=project["revision"], target_words=target_words)
             self._json({"ok": True, **draft, **saved})
         except ReviewConflict as exc:
             self._json({"ok": False, "error": str(exc)}, 409)

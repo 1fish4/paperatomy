@@ -11,14 +11,16 @@
   body { margin: 0; color: var(--ink); background: #eef3f5; }
   header { background: #183046; padding: 13px max(18px, calc((100vw - 1050px) / 2)); }
   header a { color: #d1edf1; }
-  main { max-width: 1090px; margin: auto; padding: 24px 18px 60px; }
+  main { max-width: 1460px; margin: auto; padding: 24px 18px 60px; }
+  main > :not(.draft) { max-width: 1050px; margin-inline: auto; }
   h1 { margin: 0 0 10px; font-size: clamp(28px, 5vw, 42px); }
   h2, h3 { margin: 0 0 8px; }
   p { margin: 5px 0 11px; }
   .muted { color: var(--sub); }
   .box { background: white; border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin: 15px 0; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-  input[type="search"], input[type="text"], textarea, button { border: 1px solid #a9bec7; border-radius: 8px; padding: 7px 10px;
+  input[type="search"], input[type="text"], input[type="number"], select, textarea, button {
+    border: 1px solid #a9bec7; border-radius: 8px; padding: 7px 10px;
     background: #fff; color: var(--ink); font: inherit; }
   input[type="search"], input[type="text"], textarea { display: block; margin: 5px 0 9px; width: 100%; }
   textarea { resize: vertical; }
@@ -41,6 +43,32 @@
   .proposal { background: #f1f6f7; padding: 10px; margin: 8px 0; }
   .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .draft label { display: block; }
+  .length-setting { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 12px 0; }
+  .length-setting label { display: inline-flex; flex-wrap: wrap; gap: 7px; align-items: center; }
+  .length-setting [hidden] { display: none; }
+  .length-setting input { width: 110px; }
+  .length-setting p { width: 100%; margin: 0; font-size: 13px; }
+  .length-setting p:empty, #editStatus:empty { display: none; }
+  .draft-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 14px; }
+  .draft-pane { min-width: 0; border: 1px solid var(--line); border-radius: 11px; background: #fbfcfc; }
+  .draft-pane > .pane-bar { padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  .pane-bar h3 { margin: 0; font-size: 15px; }
+  .pane-scroll { height: clamp(440px, 65vh, 800px); overflow: auto; padding: 0 14px 14px; }
+  .preview-scroll { background: #edf2f3; padding: 14px; border-radius: 0 0 11px 11px; }
+  .preview-page { min-height: 100%; padding: clamp(16px, 3vw, 36px); background: white;
+    border: 1px solid #e4e9ea; border-radius: 4px; }
+  .preview-page h2 { font-size: clamp(20px, 2.5vw, 28px); line-height: 1.35; text-align: center; margin: 0 0 22px; }
+  .preview-page h3 { font-size: 16px; line-height: 1.45; margin: 0 0 6px; }
+  .preview-page p { line-height: 1.85; }
+  .preview-page section + section { margin-top: 24px; }
+  #previewCount { margin: 0; font-size: 12px; }
+  .pane-jump { display: none; }
+  @media (max-width: 850px) {
+    .draft-grid { grid-template-columns: minmax(0, 1fr); }
+    .pane-scroll { height: auto; }
+    .preview-scroll { padding: 10px; }
+    .pane-jump { display: inline; }
+  }
   #draftNotice:empty { display: none; }
   [data-error] { color: #a14628; }
 </style>
@@ -61,6 +89,20 @@
     <div id="papers"></div>
     <label>研究问题<textarea id="question" rows="2" maxlength="400" required
       placeholder="例如，这些论文如何在截止时间约束下减少工作流的碳排放？"></textarea></label>
+    <div class="length-setting">
+      <label>目标正文篇幅
+        <select id="targetLength">
+          <option value="1000">约 1000 字</option>
+          <option value="2000" selected>约 2000 字</option>
+          <option value="3000">约 3000 字</option>
+          <option value="custom">自定义</option>
+        </select>
+      </label>
+      <label id="customLengthLabel" hidden>自定义字数
+        <input id="customLength" type="number" min="500" max="8000" step="1" value="4000" aria-describedby="lengthStatus">
+      </label>
+      <p id="lengthStatus" class="muted"></p>
+    </div>
     <div class="actions">
       <button id="generate" class="primary" type="submit" disabled>生成综述草稿</button>
       <button id="save" type="button" disabled>保存项目</button>
@@ -69,14 +111,32 @@
   </form>
   <article id="draft" class="box draft" hidden>
     <div class="controls"><h2>相关工作草稿</h2><div class="actions">
+      <a class="pane-jump" href="#previewPane">跳到全文预览</a>
       <button id="saveDraft" type="button">保存修改</button>
       <button id="export" type="button">导出 Markdown</button>
     </div></div>
     <p id="draftQuestion" class="muted"></p>
     <p id="draftNotice" class="muted"></p>
     <p id="editStatus" role="status"></p>
-    <div id="sections"></div>
-    <section aria-labelledby="sourceTitle"><h3 id="sourceTitle">论文使用情况</h3><ul id="sources"></ul></section>
+    <div class="draft-grid">
+      <div class="draft-pane" id="editorPane">
+        <div class="pane-bar"><h3 id="editorLabel">编辑正文</h3></div>
+        <div class="pane-scroll" tabindex="0" aria-labelledby="editorLabel">
+          <div id="sections"></div>
+          <section aria-labelledby="sourceTitle"><h3 id="sourceTitle">论文使用情况</h3><ul id="sources"></ul></section>
+        </div>
+      </div>
+      <div class="draft-pane" id="previewPane">
+        <div class="pane-bar controls">
+          <h3 id="previewLabel">全文预览</h3>
+          <p id="previewCount" class="muted"></p>
+          <a class="pane-jump" href="#editorPane">返回编辑</a>
+        </div>
+        <div class="pane-scroll preview-scroll" tabindex="0" aria-labelledby="previewLabel">
+          <article class="preview-page" id="previewBody"></article>
+        </div>
+      </div>
+    </div>
   </article>
 </main>
 <script>
@@ -84,6 +144,7 @@
   const byId = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   const selected = new Set(params.getAll("file"));
+  const formatNumber = new Intl.NumberFormat("zh-CN");
   let reports = [];
   let busy = true;
   let dirty = false;
@@ -118,16 +179,64 @@
     updateSelection();
   }
 
+  function targetLength() {
+    const selection = byId("targetLength").value;
+    if (selection !== "custom") return Number(selection);
+    const custom = byId("customLength");
+    const value = custom.valueAsNumber;
+    return Number.isInteger(value) && value >= Number(custom.min) && value <= Number(custom.max) ? value : null;
+  }
+
+  function restoreTarget(value) {
+    if (!value) return;
+    const preset = ["1000", "2000", "3000"].includes(String(value));
+    byId("targetLength").value = preset ? String(value) : "custom";
+    if (!preset) byId("customLength").value = String(value);
+  }
+
+  function previewBody() {
+    let count = 0;
+    const children = [element("h2", "相关工作草稿")];
+    for (const section of editors) {
+      const part = element("section");
+      const heading = section.heading.value.trim();
+      if (heading) part.append(element("h3", heading));
+      for (const editor of section.paragraphs) {
+        const text = editor.value.trim();
+        if (!text) continue;
+        count += (text.match(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[A-Za-z0-9]+(?:[.'-][A-Za-z0-9]+)*/g) || []).length;
+        part.append(element("p", text));
+      }
+      if (part.childElementCount) children.push(part);
+    }
+    byId("previewBody").replaceChildren(...children);
+    const target = draft?.target_words;
+    byId("previewCount").textContent = "正文 " + formatNumber.format(count) + " 字"
+      + (target ? " / 目标约 " + formatNumber.format(target) + " 字" : "");
+  }
+
+  function onDraftEdit() {
+    markDirty();
+    previewBody();
+  }
+
   function updateSelection() {
     byId("count").textContent = "已选 " + selected.size + " 篇 · 可选 2–12 篇";
     const available = new Set(reports.map(paper => paper.file));
     const missing = [...selected].some(file => !available.has(file));
     const question = byId("question").value.trim();
-    byId("generate").disabled = busy || missing || !question || selected.size < 2 || selected.size > 12;
+    const custom = byId("targetLength").value === "custom";
+    const target = targetLength();
+    byId("customLengthLabel").hidden = !custom;
+    byId("customLength").disabled = busy || !custom;
+    byId("targetLength").disabled = busy;
+    const lengthNote = custom ? (target ? "仅统计正文，按目标字数生成。" : "请输入 500–8000 之间的整数。") : "";
+    status(lengthNote, target === null, "lengthStatus");
+    byId("generate").disabled = busy || target === null || missing || !question || selected.size < 2 || selected.size > 12;
     byId("generate").textContent = draft ? "重新生成整篇" : "生成综述草稿";
-    byId("save").disabled = busy || !(dirty || !project);
-    byId("saveDraft").disabled = busy || !dirty;
-    byId("export").disabled = busy;
+    byId("save").disabled = busy || target === null || !(dirty || !project);
+    byId("saveDraft").disabled = busy || target === null || !dirty;
+    byId("export").disabled = busy || target === null;
     for (const input of document.querySelectorAll("#projectTitle, #question, #sections input, #sections textarea, #sections button")) {
       input.disabled = busy;
     }
@@ -136,8 +245,9 @@
     }
     if (draft) {
       const matches = question === draft.question && selected.size === draft.papers.length
-        && draft.papers.every(paper => selected.has(paper.file));
-      byId("draftNotice").textContent = matches ? "" : "研究设置已调整。以下草稿仍对应生成时的问题和论文。";
+        && draft.papers.every(paper => selected.has(paper.file))
+        && (draft.target_words === null || draft.target_words === undefined || target === draft.target_words);
+      byId("draftNotice").textContent = matches ? "" : "研究设置已调整。重新生成后会应用新的设置。";
     }
   }
 
@@ -176,7 +286,7 @@
       heading.type = "text";
       heading.maxLength = 80;
       heading.value = section.heading;
-      heading.addEventListener("input", markDirty);
+      heading.addEventListener("input", onDraftEdit);
       titleLabel.append(heading);
       node.append(titleLabel);
       const paragraphs = [];
@@ -197,7 +307,7 @@
         edited.hidden = !paragraph.edited;
         body.addEventListener("input", () => {
           edited.hidden = !(paragraph.edited || body.value.trim() !== paragraph.text);
-          markDirty();
+          onDraftEdit();
         });
         card.append(edited);
         const details = element("details");
@@ -236,6 +346,7 @@
     byId("sections").replaceChildren(...sections);
     byId("sources").replaceChildren(...sources);
     byId("draft").hidden = false;
+    previewBody();
     updateSelection();
   }
 
@@ -332,7 +443,8 @@
       heading: section.heading.value, paragraphs: section.paragraphs.map(body => body.value),
     })) : undefined;
     const data = await post("/api/review-projects", {
-      project: project?.id, revision: project?.revision, title, question, files: [...selected], edits,
+      project: project?.id, revision: project?.revision, title, question, files: [...selected],
+      edits, target_words: targetLength(),
     });
     project = {id: data.id, revision: data.revision};
     history.replaceState(null, "", "/review?project=" + encodeURIComponent(project.id));
@@ -343,7 +455,8 @@
   }
 
   byId("search").addEventListener("input", renderPapers);
-  for (const id of ["projectTitle", "question"]) byId(id).addEventListener("input", markDirty);
+  for (const id of ["projectTitle", "question", "customLength"]) byId(id).addEventListener("input", markDirty);
+  byId("targetLength").addEventListener("change", markDirty);
   window.addEventListener("beforeunload", event => {
     if (dirty) {
       event.preventDefault();
@@ -356,15 +469,19 @@
     if (draft && !window.confirm("重新生成会替换当前草稿。请先导出需要保留的版本。确定继续？")) return;
     void run(async () => {
       await saveProject();
-      status("正在组织草稿，并按证据缺口回查所选论文的 PDF…");
+      const target_words = targetLength();
+      status("正在生成约 " + formatNumber.format(target_words) + " 字的草稿，较长篇幅会分段写作…");
       const data = await post("/api/review", {
         project: project.id, revision: project.revision,
-        files: [...selected], question: byId("question").value.trim(),
+        files: [...selected], question: byId("question").value.trim(), target_words,
       });
       project.revision = data.revision;
       renderDraft(data);
-      status("草稿已保存到项目。");
+      const short = data.word_count * 10 < data.target_words * 9;
+      const message = short ? "草稿已保存，正文低于目标篇幅，可在编辑区继续补充。" : "草稿已保存到项目。";
+      status(message);
       status("", false, "editStatus");
+      byId("draft").scrollIntoView({block: "start"});
       void listProjects();
     });
   });
@@ -398,6 +515,7 @@
       project = {id: data.id, revision: data.revision};
       byId("projectTitle").value = data.title;
       byId("question").value = data.question;
+      restoreTarget(data.target_words);
       selected.clear();
       for (const file of data.files) selected.add(file);
       if (data.draft) renderDraft(data.draft);

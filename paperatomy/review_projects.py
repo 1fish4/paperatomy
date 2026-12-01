@@ -25,9 +25,12 @@ class ReviewProjects:
                     files TEXT NOT NULL,
                     draft TEXT,
                     revision INTEGER NOT NULL,
-                    updated REAL NOT NULL
+                    updated REAL NOT NULL,
+                    target_words INTEGER
                 )
             """)
+            if not any(row["name"] == "target_words" for row in conn.execute("PRAGMA table_info(review_projects)")):
+                conn.execute("ALTER TABLE review_projects ADD COLUMN target_words INTEGER")
 
     def _connect(self):
         conn = sqlite3.connect(self.db, timeout=10)
@@ -52,21 +55,24 @@ class ReviewProjects:
             project["draft"] = json.loads(project["draft"])
         return project
 
-    def save(self, title, question, files, draft, *, project_id=None, revision=None):
+    def save(self, title, question, files, draft, *, project_id=None, revision=None, target_words=None):
         updated = time.time()
         values = (title, question, json.dumps(files, ensure_ascii=False),
                   json.dumps(draft, ensure_ascii=False) if draft is not None else None, updated)
         with closing(self._connect()) as conn, conn:
             if project_id is None:
                 project_id, revision = uuid4().hex, 1
-                conn.execute("INSERT INTO review_projects VALUES (?, ?, ?, ?, ?, ?, ?)",
-                             (project_id, *values[:4], revision, updated))
+                conn.execute("""
+                    INSERT INTO review_projects (id, title, question, files, draft, revision, updated, target_words)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (project_id, *values[:4], revision, updated, target_words))
             else:
                 cursor = conn.execute("""
                     UPDATE review_projects
-                    SET title = ?, question = ?, files = ?, draft = ?, updated = ?, revision = revision + 1
+                    SET title = ?, question = ?, files = ?, draft = ?, updated = ?, target_words = ?,
+                        revision = revision + 1
                     WHERE id = ? AND revision = ?
-                """, (*values, project_id, revision))
+                """, (*values, target_words, project_id, revision))
                 if not cursor.rowcount:
                     raise ReviewConflict("项目已在其他标签页更新，请复制当前改动后重新打开项目。")
                 revision += 1

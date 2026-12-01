@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from http.client import HTTPConnection
 from threading import Thread
 
@@ -112,6 +113,7 @@ def test_review_workbench_keeps_only_supported_paragraphs(tmp_path, monkeypatch)
             assert reopened == json.loads(call(page)[1])["project"]
             assert reopened["question"] == "模拟模型失败" and reopened["revision"] == 3
             assert reopened["draft"]["question"] == body["question"].strip()
+            assert reopened["draft"]["word_count"] == 8
             paragraph = reopened["draft"]["sections"][0]["paragraphs"][0]
             assert paragraph["edited"] and paragraph["text"] == "两文评估条件不同。"
             assert paragraph["refs"] == ["P1E1", "P2E1"]
@@ -119,6 +121,81 @@ def test_review_workbench_keeps_only_supported_paragraphs(tmp_path, monkeypatch)
             assert "已编辑，请核对引用" in reopened["draft"]["markdown"]
             assert "伪造证据" not in reopened["draft"]["markdown"]
             assert json.loads(call(projects_url)[1])["projects"][0]["has_draft"]
+            assert call(projects_url, {**settings, "target_words": 8001})[0] == 400
+            status, raw = call(projects_url, {**settings, "target_words": 4500})
+            assert status == 200
+            saved_id = json.loads(raw)["id"]
+            assert ReviewProjects(state.db_path).get(saved_id)["target_words"] == 4500
+            assert call("/api/review", {**settings, "project": saved_id, "revision": 1,
+                                         "target_words": 3000})[0] == 400
         finally:
             server.shutdown()
             thread.join(timeout=5)
+
+
+def test_long_review_adds_only_new_grounded_paragraphs_until_near_target(monkeypatch):
+    findings = [{"block_id": "result", "evidence": [
+        {"page": 1, "verified": True, "quote": "Measured scheduling evidence."},
+    ]}]
+    items = [("a.json", None, {"findings": findings}), ("b.json", None, {"findings": findings})]
+    calls = []
+
+    def fake_chat(messages, cfg):
+        request = json.loads(messages[-1]["content"])
+        calls.append(request)
+        if "expansion" in request:
+            assert request["expansion"][0]["heading"] == "方法比较"
+            assert 500 < request["target_words"] <= 2400
+            paragraphs = [
+                {"text": "差" * 800, "refs": ["P2E1"]},
+                {"text": "限" * 400, "refs": ["P2E1"]},
+                {"text": "余" * 800, "refs": ["P2E1"]},
+            ]
+        else:
+            assert request["target_words"] == 3000
+            paragraphs = [{"text": word * 1000, "refs": ["P1E1"]} for word in "甲乙丙"]
+        return json.dumps({"sections": [{"heading": "方法比较", "paragraphs": paragraphs}]})
+
+    monkeypatch.setattr(review_draft, "chat", fake_chat)
+    result = review_draft.draft_review("比较实验", items, LLMConfig(), target_words=4500)
+    assert result["target_words"] == 4500 and result["word_count"] == 4200
+    assert len(calls) == 2
+    assert len(result["sections"][0]["paragraphs"]) == 5
+    assert set(result["evidence"]) == {"P1E1", "P2E1"}
+    assert all(paper["used"] for paper in result["papers"])
+
+
+def test_regular_review_counts_only_body_and_keeps_valid_draft_if_expansion_fails(monkeypatch):
+    items = [("example.json", None, {"findings": [{"evidence": [
+        {"page": 1, "verified": True, "quote": "F1 score at the threshold 0.95."},
+    ]}]})]
+
+    def fake_chat(messages, cfg):
+        request = json.loads(messages[-1]["content"])
+        if "expansion" in request:
+            raise LLMError("additional generation unavailable")
+        assert request["target_words"] == 1000
+        return json.dumps({"sections": [{"heading": "小标题不计数", "paragraphs": [
+            {"text": "比较 F1 与 0.95。", "refs": ["P1E1"]},
+        ]}]})
+
+    monkeypatch.setattr(review_draft, "chat", fake_chat)
+    result = review_draft.draft_review("问题不计数", items, LLMConfig(), target_words=1000)
+    assert result["word_count"] == 5 and result["target_words"] == 1000
+    assert "[^P1E1]" in result["markdown"]
+
+
+def test_existing_review_database_is_migrated_without_losing_drafts(tmp_path):
+    db = tmp_path / "legacy.db"
+    with sqlite3.connect(db) as connection:
+        connection.execute("""
+            CREATE TABLE review_projects (id TEXT PRIMARY KEY, title TEXT, question TEXT,
+                files TEXT, draft TEXT, revision INTEGER, updated REAL)
+        """)
+        connection.execute("INSERT INTO review_projects VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           ("legacy", "title", "question", "[]", '{"question":"question"}', 2, 3))
+    store = ReviewProjects(db)
+    project = store.get("legacy")
+    assert project["target_words"] is None and project["draft"]["question"] == "question"
+    store.save("title", "question", [], project["draft"], project_id="legacy", revision=2, target_words=2000)
+    assert store.get("legacy")["target_words"] == 2000
