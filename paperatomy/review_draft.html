@@ -18,9 +18,9 @@
   .muted { color: var(--sub); }
   .box { background: white; border: 1px solid var(--line); border-radius: 14px; padding: 18px; margin: 15px 0; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-  input[type="search"], textarea, button { border: 1px solid #a9bec7; border-radius: 8px; padding: 7px 10px;
+  input[type="search"], input[type="text"], textarea, button { border: 1px solid #a9bec7; border-radius: 8px; padding: 7px 10px;
     background: #fff; color: var(--ink); font: inherit; }
-  input[type="search"], textarea { display: block; margin: 5px 0 9px; width: 100%; }
+  input[type="search"], input[type="text"], textarea { display: block; margin: 5px 0 9px; width: 100%; }
   textarea { resize: vertical; }
   button { cursor: pointer; }
   button.primary { background: var(--accent); color: white; border-color: var(--accent); }
@@ -35,6 +35,13 @@
   .draft blockquote { border-left: 3px solid #a1c2c9; margin: 7px 0; padding: 5px 10px; background: #f1f6f7; }
   details { margin-bottom: 14px; }
   summary { cursor: pointer; }
+  #projects { padding-left: 20px; }
+  #projects li { padding-block: 3px; overflow-wrap: anywhere; }
+  .paragraph { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .proposal { background: #f1f6f7; padding: 10px; margin: 8px 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .draft label { display: block; }
+  #draftNotice:empty { display: none; }
   [data-error] { color: #a14628; }
 </style>
 </head>
@@ -42,19 +49,32 @@
 <header><a href="/">← 返回论文工作台</a></header>
 <main>
   <h1>文献综述</h1>
-  <p class="muted">选定已分析的论文，围绕一个研究问题生成相关工作草稿。</p>
+  <section class="box" aria-labelledby="projectsTitle">
+    <div class="controls"><h2 id="projectsTitle">综述项目</h2><a href="/review">新建项目</a></div>
+    <ul id="projects"></ul>
+    <p id="projectStatus" class="muted" role="status">正在读取项目…</p>
+  </section>
   <form class="box" id="form">
-    <div class="controls"><h2>选择论文</h2><p id="count" class="muted" role="status"></p></div>
+    <div class="controls"><h2>研究设置</h2><p id="count" class="muted" role="status"></p></div>
+    <label>项目名称<input id="projectTitle" type="text" maxlength="80"></label>
     <label>搜索已分析论文<input id="search" type="search" placeholder="按标题或文件名搜索"></label>
     <div id="papers"></div>
     <label>研究问题<textarea id="question" rows="2" maxlength="400" required
       placeholder="例如，这些论文如何在截止时间约束下减少工作流的碳排放？"></textarea></label>
-    <button id="generate" class="primary" type="submit" disabled>生成综述草稿</button>
+    <div class="actions">
+      <button id="generate" class="primary" type="submit" disabled>生成综述草稿</button>
+      <button id="save" type="button" disabled>保存项目</button>
+    </div>
     <p id="status" role="status">正在读取报告库…</p>
   </form>
   <article id="draft" class="box draft" hidden>
-    <div class="controls"><h2>相关工作草稿</h2><button id="export" type="button">导出 Markdown</button></div>
+    <div class="controls"><h2>相关工作草稿</h2><div class="actions">
+      <button id="saveDraft" type="button">保存修改</button>
+      <button id="export" type="button">导出 Markdown</button>
+    </div></div>
     <p id="draftQuestion" class="muted"></p>
+    <p id="draftNotice" class="muted"></p>
+    <p id="editStatus" role="status"></p>
     <div id="sections"></div>
     <section aria-labelledby="sourceTitle"><h3 id="sourceTitle">论文使用情况</h3><ul id="sources"></ul></section>
   </article>
@@ -62,10 +82,14 @@
 <script>
 (function () {
   const byId = id => document.getElementById(id);
-  const selected = new Set(new URLSearchParams(location.search).getAll("file"));
+  const params = new URLSearchParams(location.search);
+  const selected = new Set(params.getAll("file"));
   let reports = [];
-  let busy = false;
-  let markdown = "";
+  let busy = true;
+  let dirty = false;
+  let project = null;
+  let draft = null;
+  let editors = [];
 
   function element(tag, text) {
     const node = document.createElement(tag);
@@ -80,22 +104,49 @@
     return data;
   }
 
-  function status(text, error = false) {
-    byId("status").textContent = text;
-    byId("status").toggleAttribute("data-error", error);
+  function post(path, body) {
+    return api(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  }
+
+  function status(text, error = false, target = "status") {
+    byId(target).textContent = text;
+    byId(target).toggleAttribute("data-error", error);
+  }
+
+  function markDirty() {
+    dirty = true;
+    updateSelection();
   }
 
   function updateSelection() {
     byId("count").textContent = "已选 " + selected.size + " 篇 · 可选 2–12 篇";
-    byId("generate").disabled = busy || selected.size < 2 || selected.size > 12;
+    const available = new Set(reports.map(paper => paper.file));
+    const missing = [...selected].some(file => !available.has(file));
+    const question = byId("question").value.trim();
+    byId("generate").disabled = busy || missing || !question || selected.size < 2 || selected.size > 12;
+    byId("generate").textContent = draft ? "重新生成整篇" : "生成综述草稿";
+    byId("save").disabled = busy || !(dirty || !project);
+    byId("saveDraft").disabled = busy || !dirty;
+    byId("export").disabled = busy;
+    for (const input of document.querySelectorAll("#projectTitle, #question, #sections input, #sections textarea, #sections button")) {
+      input.disabled = busy;
+    }
     for (const input of byId("papers").querySelectorAll("input")) {
       input.disabled = busy || (selected.size >= 12 && !input.checked);
+    }
+    if (draft) {
+      const matches = question === draft.question && selected.size === draft.papers.length
+        && draft.papers.every(paper => selected.has(paper.file));
+      byId("draftNotice").textContent = matches ? "" : "研究设置已调整。以下草稿仍对应生成时的问题和论文。";
     }
   }
 
   function renderPapers() {
     const q = byId("search").value.trim().toLowerCase();
-    const list = reports.filter(paper => !q || (paper.title + " " + paper.file).toLowerCase().includes(q));
+    const missing = [...selected].filter(file => !reports.some(paper => paper.file === file))
+      .map(file => ({file, title: file + "（报告不可用，取消勾选后可重新生成）", missing: true}));
+    const list = [...missing, ...reports].filter(paper => paper.missing || !q
+      || (paper.title + " " + paper.file).toLowerCase().includes(q));
     const rows = list.map(paper => {
       const row = element("label");
       const check = element("input");
@@ -104,7 +155,8 @@
       check.addEventListener("change", () => {
         if (check.checked) selected.add(paper.file);
         else selected.delete(paper.file);
-        updateSelection();
+        if (paper.missing) renderPapers();
+        markDirty();
       });
       row.append(check, element("span", paper.title));
       return row;
@@ -114,12 +166,40 @@
   }
 
   function renderDraft(data) {
+    draft = data;
+    editors = [];
     byId("draftQuestion").textContent = "研究问题 · " + data.question;
-    const sections = data.sections.map(section => {
+    const sections = data.sections.map((section, sectionIndex) => {
       const node = element("section");
-      node.append(element("h3", section.heading));
-      for (const paragraph of section.paragraphs) {
-        node.append(element("p", paragraph.text));
+      const titleLabel = element("label", "章节标题");
+      const heading = element("input");
+      heading.type = "text";
+      heading.maxLength = 80;
+      heading.value = section.heading;
+      heading.addEventListener("input", markDirty);
+      titleLabel.append(heading);
+      node.append(titleLabel);
+      const paragraphs = [];
+      editors.push({heading, paragraphs});
+      for (const [paragraphIndex, paragraph] of section.paragraphs.entries()) {
+        const card = element("div");
+        card.className = "paragraph";
+        const label = element("label", "第 " + (paragraphIndex + 1) + " 段");
+        const body = element("textarea");
+        body.rows = 5;
+        body.maxLength = 2400;
+        body.value = paragraph.text;
+        paragraphs.push(body);
+        label.append(body);
+        card.append(label);
+        const edited = element("p", "正文已编辑，请核对引用。");
+        edited.className = "muted";
+        edited.hidden = !paragraph.edited;
+        body.addEventListener("input", () => {
+          edited.hidden = !(paragraph.edited || body.value.trim() !== paragraph.text);
+          markDirty();
+        });
+        card.append(edited);
         const details = element("details");
         details.append(element("summary", "核对本段证据 · " + paragraph.refs.length + " 条"));
         for (const ref of paragraph.refs) {
@@ -139,7 +219,8 @@
           source.rel = "noopener";
           details.append(source);
         }
-        node.append(details);
+        card.append(details, rewriteControl(body, sectionIndex, paragraphIndex));
+        node.append(card);
       }
       return node;
     });
@@ -155,34 +236,148 @@
     byId("sections").replaceChildren(...sections);
     byId("sources").replaceChildren(...sources);
     byId("draft").hidden = false;
-    markdown = data.markdown;
+    updateSelection();
   }
 
-  byId("search").addEventListener("input", renderPapers);
-  byId("form").addEventListener("submit", async event => {
-    event.preventDefault();
-    const question = byId("question").value.trim();
-    if (busy || !question || selected.size < 2 || selected.size > 12) return;
+  async function run(action, target = "status") {
+    if (busy) return;
     busy = true;
     updateSelection();
     try {
-      status("正在组织草稿，并按证据缺口回查所选论文的 PDF…");
-      const data = await api("/api/review", {
-        method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({files: [...selected], question})
-      });
-      renderDraft(data);
-      status("草稿已生成，可以展开每段证据核对。");
+      await action();
     } catch (error) {
-      status(error.message, true);
+      status(error.message, true, target);
     } finally {
       busy = false;
       updateSelection();
     }
+  }
+
+  function rewriteControl(body, section, paragraph) {
+    const panel = element("details");
+    panel.append(element("summary", "AI 改写这一段"));
+    const label = element("label", "改写要求");
+    const instruction = element("input");
+    instruction.type = "text";
+    instruction.maxLength = 400;
+    instruction.placeholder = "例如，压缩篇幅，保留实验条件";
+    label.append(instruction);
+    const request = element("button", "预览改写");
+    request.type = "button";
+    const result = element("div");
+    result.className = "proposal";
+    result.hidden = true;
+    const feedback = element("p");
+    feedback.setAttribute("role", "status");
+    request.addEventListener("click", () => run(async () => {
+      if (!instruction.value.trim() || !body.value.trim()) {
+        feedback.textContent = "请填写正文和改写要求。";
+        return;
+      }
+      result.hidden = true;
+      feedback.textContent = "正在根据这段的引用证据改写…";
+      const original = body.value;
+      try {
+        const data = await post("/api/review-rewrite", {
+          project: project.id, revision: project.revision, section, paragraph,
+          text: original, instruction: instruction.value.trim(),
+        });
+        const use = element("button", "采用改写");
+        use.type = "button";
+        use.addEventListener("click", () => {
+          if (body.value !== original) {
+            feedback.textContent = "正文已有新编辑，请重新预览。";
+            return;
+          }
+          body.value = data.text;
+          body.dispatchEvent(new Event("input"));
+          result.hidden = true;
+          feedback.textContent = "已采用，点击「保存修改」写入项目。";
+        });
+        result.replaceChildren(element("p", data.text), use);
+        result.hidden = false;
+        feedback.textContent = "";
+      } catch (error) {
+        feedback.textContent = error.message;
+      }
+    }, "editStatus"));
+    panel.append(label, request, feedback, result);
+    return panel;
+  }
+
+  async function listProjects() {
+    try {
+      const data = await api("/api/review-projects");
+      const rows = data.projects.map(item => {
+        const row = element("li");
+        const link = element("a", item.title);
+        link.href = "/review?project=" + encodeURIComponent(item.id);
+        if (project && project.id === item.id) link.setAttribute("aria-current", "page");
+        row.append(link, element("span", " · " + (item.has_draft ? "有草稿" : "待生成")
+          + " · " + new Date(item.updated * 1000).toLocaleString()));
+        return row;
+      });
+      byId("projects").replaceChildren(...rows);
+      status(rows.length ? "" : "还没有保存的综述项目。", false, "projectStatus");
+    } catch (error) {
+      status(error.message, true, "projectStatus");
+    }
+  }
+
+  async function saveProject() {
+    if (project && !dirty) return;
+    const question = byId("question").value.trim();
+    const title = byId("projectTitle").value.trim() || question.slice(0, 80) || "未命名综述";
+    const edits = draft ? editors.map(section => ({
+      heading: section.heading.value, paragraphs: section.paragraphs.map(body => body.value),
+    })) : undefined;
+    const data = await post("/api/review-projects", {
+      project: project?.id, revision: project?.revision, title, question, files: [...selected], edits,
+    });
+    project = {id: data.id, revision: data.revision};
+    history.replaceState(null, "", "/review?project=" + encodeURIComponent(project.id));
+    byId("projectTitle").value = title;
+    dirty = false;
+    if (data.draft) renderDraft(data.draft);
+    void listProjects();
+  }
+
+  byId("search").addEventListener("input", renderPapers);
+  for (const id of ["projectTitle", "question"]) byId(id).addEventListener("input", markDirty);
+  window.addEventListener("beforeunload", event => {
+    if (dirty) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
   });
-  byId("export").addEventListener("click", () => {
-    if (!markdown) return;
-    const url = URL.createObjectURL(new Blob([markdown], {type: "text/markdown;charset=utf-8"}));
+  byId("form").addEventListener("submit", event => {
+    event.preventDefault();
+    if (byId("generate").disabled) return;
+    if (draft && !window.confirm("重新生成会替换当前草稿。请先导出需要保留的版本。确定继续？")) return;
+    void run(async () => {
+      await saveProject();
+      status("正在组织草稿，并按证据缺口回查所选论文的 PDF…");
+      const data = await post("/api/review", {
+        project: project.id, revision: project.revision,
+        files: [...selected], question: byId("question").value.trim(),
+      });
+      project.revision = data.revision;
+      renderDraft(data);
+      status("草稿已保存到项目。");
+      status("", false, "editStatus");
+      void listProjects();
+    });
+  });
+  for (const [button, target] of [["save", "status"], ["saveDraft", "editStatus"]]) {
+    byId(button).addEventListener("click", () => run(async () => {
+      await saveProject();
+      status("已保存到本机。", false, target);
+    }, target));
+  }
+  byId("export").addEventListener("click", () => run(async () => {
+    if (!draft) return;
+    await saveProject();
+    const url = URL.createObjectURL(new Blob([draft.markdown], {type: "text/markdown;charset=utf-8"}));
     const download = element("a");
     download.href = url;
     download.download = "相关工作草稿.md";
@@ -190,14 +385,30 @@
     download.click();
     download.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
-  api("/api/lab").then(data => {
-    reports = data.reports;
-    const available = new Set(reports.map(paper => paper.file));
-    for (const file of selected) if (!available.has(file)) selected.delete(file);
-    byId("question").value = (new URLSearchParams(location.search).get("question") || "").slice(0, 400);
+    status("已导出 Markdown。", false, "editStatus");
+  }, "editStatus"));
+  const projectId = params.get("project");
+  const openProject = projectId ? api("/api/review-projects?id=" + encodeURIComponent(projectId)) : Promise.resolve(null);
+  updateSelection();
+  void listProjects();
+  Promise.all([api("/api/lab"), openProject]).then(([library, opened]) => {
+    reports = library.reports;
+    if (opened) {
+      const data = opened.project;
+      project = {id: data.id, revision: data.revision};
+      byId("projectTitle").value = data.title;
+      byId("question").value = data.question;
+      selected.clear();
+      for (const file of data.files) selected.add(file);
+      if (data.draft) renderDraft(data.draft);
+      void listProjects();
+    } else {
+      byId("question").value = (params.get("question") || "").slice(0, 400);
+      dirty = Boolean(selected.size || byId("question").value);
+    }
+    busy = false;
     renderPapers();
-    status(reports.length >= 2 ? "" : "先在工作台分析至少两篇论文。");
+    status(reports.length >= 2 ? "" : "生成草稿前，请在工作台分析至少两篇论文。");
   }).catch(error => status(error.message, true));
 })();
 </script>

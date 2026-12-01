@@ -3,7 +3,8 @@ from http.client import HTTPConnection
 from threading import Thread
 
 from paperatomy import review_draft, serve
-from paperatomy.llm import LLMConfig
+from paperatomy.llm import LLMConfig, LLMError
+from paperatomy.review_projects import ReviewProjects
 
 
 def test_review_workbench_keeps_only_supported_paragraphs(tmp_path, monkeypatch):
@@ -19,6 +20,13 @@ def test_review_workbench_keeps_only_supported_paragraphs(tmp_path, monkeypatch)
 
     def fake_chat(messages, cfg):
         request = json.loads(messages[-1]["content"])
+        if "instruction" in request:
+            assert request["instruction"] == "精简"
+            assert request["current"] == "段落待改"
+            assert [row["page"] for row in request["evidence"]] == [1, 2]
+            return json.dumps({"text": "两文评估条件不同。"})
+        if request["question"] == "模拟模型失败":
+            raise LLMError("连接失败")
         assert list(request["evidence"]) == ["P1E1", "P2E1"]
         assert len(request["papers"]) == 3
         used.append(request["question"])
@@ -70,6 +78,47 @@ def test_review_workbench_keeps_only_supported_paragraphs(tmp_path, monkeypatch)
             assert result["evidence"]["P2E1"]["page"] == 2
             assert "[^P2E1]: Paper 2，第 2 页" in result["markdown"]
             assert "伪造证据" not in result["markdown"] and "无引用段落" not in result["markdown"]
+
+            projects_url = "/api/review-projects"
+            assert json.loads(call(projects_url)[1])["projects"] == []
+            settings = {"title": "测试综述", "question": body["question"].strip(), "files": files}
+            assert call(projects_url, settings, "https://other.example")[0] == 403
+            status, raw = call(projects_url, settings)
+            created = json.loads(raw)
+            assert status == 200 and created["draft"] is None
+            identity = {"project": created["id"], "revision": created["revision"]}
+            assert call("/api/review", {**body, **identity, "question": "未保存的问题"})[0] == 400
+            status, raw = call("/api/review", {**body, **identity})
+            generated = json.loads(raw)
+            assert status == 200 and generated["revision"] == 2
+            page = projects_url + "?id=" + created["id"]
+            identity["revision"] = generated["revision"]
+            status, raw = call("/api/review-rewrite", {
+                **identity, "section": 0, "paragraph": 0, "text": "段落待改", "instruction": "精简",
+            })
+            assert status == 200 and json.loads(raw)["text"] == "两文评估条件不同。"
+            assert json.loads(call(page)[1])["project"]["revision"] == 2
+
+            settings["question"] = "模拟模型失败"
+            edits = [{"heading": "修改后的标题", "paragraphs": ["两文评估条件不同。"],
+                      "refs": ["伪造证据"]}]
+            status, raw = call(projects_url, {**settings, **identity, "edits": edits})
+            saved = json.loads(raw)
+            assert status == 200 and saved["revision"] == 3
+            assert call(projects_url, {**settings, **identity, "edits": edits})[0] == 409
+            identity["revision"] = 3
+            assert call("/api/review", {**settings, **identity})[0] == 502
+            reopened = ReviewProjects(state.db_path).get(created["id"])
+            assert reopened == json.loads(call(page)[1])["project"]
+            assert reopened["question"] == "模拟模型失败" and reopened["revision"] == 3
+            assert reopened["draft"]["question"] == body["question"].strip()
+            paragraph = reopened["draft"]["sections"][0]["paragraphs"][0]
+            assert paragraph["edited"] and paragraph["text"] == "两文评估条件不同。"
+            assert paragraph["refs"] == ["P1E1", "P2E1"]
+            assert "两文评估条件不同。（" not in reopened["draft"]["markdown"]
+            assert "已编辑，请核对引用" in reopened["draft"]["markdown"]
+            assert "伪造证据" not in reopened["draft"]["markdown"]
+            assert json.loads(call(projects_url)[1])["projects"][0]["has_draft"]
         finally:
             server.shutdown()
             thread.join(timeout=5)

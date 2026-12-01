@@ -203,8 +203,10 @@ class _State:
         self.db_path = self.root / "reports.db"
         from .notes import NoteStore
         from .discovery import ReadingCandidates
+        from .review_projects import ReviewProjects
         self.notes = NoteStore(self.db_path)
         self.reading = ReadingCandidates(self.db_path)
+        self.review_projects = ReviewProjects(self.db_path)
         self._sync_db()
         self._refresh_stale_html()
         # report 文件名 -> (标题, 材料, 错误)；解析一次，之后提问直接用
@@ -1099,35 +1101,81 @@ class _Handler(BaseHTTPRequestHandler):
                 detail = detail.replace(cfg.api_key, "[已隐藏]")
             self._json({"ok": False, "error": detail[:240]}, 502)
 
-    def _review_draft(self) -> None:
+    def _review_request(self, path: str) -> None:
         origin = self.headers.get("Origin")
         if not origin or not self._same_origin() or origin != f"http://{self.headers.get('Host')}":
-            self._json({"ok": False, "error": "请从本机工作台生成综述"}, 403)
+            self._json({"ok": False, "error": "请从本机工作台操作综述项目"}, 403)
             return
-        from .review_draft import MAX_PAPERS, MIN_PAPERS, draft_review
+        from .review_draft import MAX_PAPERS, MIN_PAPERS, draft_review, rewrite_paragraph, review_to_markdown
+        from .review_projects import ReviewConflict, apply_edits
 
         cfg = self.cfg or load_config()
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 32768 or self.headers.get_content_type() != "application/json":
+            if not 0 < length <= 160000 or self.headers.get_content_type() != "application/json":
                 raise ValueError("请求格式无效")
             payload = json.loads(self.rfile.read(length))
             if not isinstance(payload, dict):
                 raise ValueError("请求格式无效")
+            store = self.state.review_projects
+            project_id = payload.get("project")
+            project = None
+            if project_id is not None:
+                project = store.get(self._review_project_id(project_id))
+                if type(payload.get("revision")) is not int or project["revision"] != payload["revision"]:
+                    raise ReviewConflict("项目已在其他标签页更新，请复制当前改动后重新打开项目。")
+            if path == "/api/review-rewrite":
+                if project is None:
+                    raise ValueError("请先打开一份已有草稿的项目")
+                text = rewrite_paragraph(project["draft"], payload.get("section"),
+                                         payload.get("paragraph"), payload.get("text"),
+                                         payload.get("instruction"), cfg)
+                self._json({"ok": True, "text": text})
+                return
             files = payload.get("files")
             question = payload.get("question")
-            if (not isinstance(files, list) or not MIN_PAPERS <= len(files) <= MAX_PAPERS
-                    or not all(isinstance(file, str) and file for file in files)
+            saving = path == "/api/review-projects"
+            minimum = 0 if saving else MIN_PAPERS
+            if (not isinstance(files, list) or not minimum <= len(files) <= MAX_PAPERS
+                    or not all(isinstance(file, str) and 0 < len(file) <= 260 for file in files)
                     or len(set(files)) != len(files)):
-                raise ValueError(f"请选择 {MIN_PAPERS}–{MAX_PAPERS} 篇不同的论文报告")
-            if not isinstance(question, str) or not 1 <= len(question.strip()) <= 400:
-                raise ValueError("请输入 1–400 字的研究问题")
+                raise ValueError(f"请选择 {minimum}–{MAX_PAPERS} 篇不同的论文报告")
+            if not isinstance(question, str) or not (0 if saving else 1) <= len(question.strip()) <= 400:
+                raise ValueError("研究问题最多 400 字" if saving else "请输入 1–400 字的研究问题")
+            question = question.strip()
+            if saving:
+                title = payload.get("title")
+                if not isinstance(title, str) or not 1 <= len(title.strip()) <= 80:
+                    raise ValueError("项目名称需要 1–80 字")
+                previous_files = set(project["files"]) if project else set()
+                if any(file not in previous_files and self.state.report_path(file) is None for file in files):
+                    raise ValueError("找不到新增的论文报告，请刷新后重选")
+                draft = apply_edits(project["draft"] if project else None, payload.get("edits"))
+                if draft is not None:
+                    draft = {**draft, "markdown": review_to_markdown(draft)}
+                saved = store.save(title.strip(), question, files, draft, project_id=project_id,
+                                   revision=project["revision"] if project else None)
+                self._json({"ok": True, **saved, "draft": draft})
+                return
+            if project is not None and (question != project["question"] or files != project["files"]):
+                raise ValueError("请先保存研究问题和所选论文")
             items = []
             for file in files:
-                path, data = self._lab_profile(file)
-                pdf = path.stem if (self.state.pdf_dir / (path.stem + ".pdf")).is_file() else None
+                report_path, data = self._lab_profile(file)
+                pdf = report_path.stem if (self.state.pdf_dir / (report_path.stem + ".pdf")).is_file() else None
                 items.append((file, pdf, data))
-            self._json({"ok": True, **draft_review(question.strip(), items, cfg, self.state.pdf_dir)})
+            draft = draft_review(question, items, cfg, self.state.pdf_dir)
+            saved = {}
+            if project is not None:
+                saved = store.save(project["title"], question, files, draft, project_id=project_id,
+                                   revision=project["revision"])
+            self._json({"ok": True, **draft, **saved})
+        except ReviewConflict as exc:
+            self._json({"ok": False, "error": str(exc)}, 409)
+        except LookupError as exc:
+            self._json({"ok": False, "error": str(exc)}, 404)
+        except sqlite3.Error:
+            self._json({"ok": False, "error": "无法读写本机综述项目，请检查工作目录和磁盘权限"}, 500)
         except (ValueError, OSError) as exc:
             self._json({"ok": False, "error": str(exc)}, 400)
         except LLMError as exc:
@@ -1135,6 +1183,12 @@ class _Handler(BaseHTTPRequestHandler):
             if cfg.api_key:
                 detail = detail.replace(cfg.api_key, "[已隐藏]")
             self._json({"ok": False, "error": detail[:240]}, 502)
+
+    @staticmethod
+    def _review_project_id(value) -> str:
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+            raise ValueError("综述项目编号无效")
+        return value
 
     def _note_source(self, params: dict) -> dict:
         from .notes import evidence_snapshot
@@ -1298,6 +1352,22 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/review" and self.workbench:
             html = Path(__file__).with_name("review_draft.html").read_bytes()
             self._send(200, html, "text/html; charset=utf-8")
+            return
+
+        if path == "/api/review-projects" and self.workbench:
+            try:
+                store = self.state.review_projects
+                if "id" in params:
+                    project = store.get(self._review_project_id(params["id"]))
+                    self._json({"ok": True, "project": project})
+                else:
+                    self._json({"ok": True, "projects": store.list()})
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 400)
+            except LookupError as exc:
+                self._json({"ok": False, "error": str(exc)}, 404)
+            except sqlite3.Error:
+                self._json({"ok": False, "error": "无法读取本机综述项目"}, 500)
             return
 
         if path == "/lab" and self.workbench:
@@ -1558,8 +1628,8 @@ class _Handler(BaseHTTPRequestHandler):
                   for k, v in (kv.split("=", 1) for kv in query.split("&")
                                if "=" in kv)}
 
-        if path == "/api/review" and self.workbench:
-            self._review_draft()
+        if path in ("/api/review", "/api/review-projects", "/api/review-rewrite") and self.workbench:
+            self._review_request(path)
             return
 
         if path == "/api/conclusions" and self.workbench:
