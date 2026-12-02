@@ -1,49 +1,44 @@
 # paperatomy · 论文解剖
 
-> 把一篇论文拆成一张结构图 —— 不是和它聊天，是让它自己交代清楚。
+> Paperatomy 是一个本地论文工作台。可以精读和翻译 PDF，沿引用关系找开放全文，把多篇论文的证据整理成对比和文献综述。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Tests](https://github.com/1fish4/paperatomy/actions/workflows/tests.yml/badge.svg)](https://github.com/1fish4/paperatomy/actions)
 [![在线演示](https://img.shields.io/badge/%E5%9C%A8%E7%BA%BF%E6%BC%94%E7%A4%BA-1fish4.github.io-brightgreen.svg)](https://1fish4.github.io/paperatomy/)
 
-**在线演示**：<https://1fish4.github.io/paperatomy/>
-（同一篇 35 页综述的 `survey` 与 `skim` 两种报告，可直接点开操作）
+[打开在线演示](https://1fish4.github.io/paperatomy/) · [同学互评快速开始](#同学互评) · [GitHub](https://github.com/1fish4/paperatomy) · [Gitee](https://gitee.com/not-even-xianyu-can-handle-it/paperatomy)
 
 ---
 
-## 为什么需要它
+## 在线示例
 
-读英文论文最耗时的不是查单词，是**看完之后说不清这篇到底讲了什么**：研究问题是什么、为什么之前没人解决、方法的关键在哪、结论靠不靠得住。
+四份报告均可免 Key 浏览。展开报告板块可以查看原文摘录和定位信息，点击文献网络节点可以查看已嵌入的引用记录。
 
-现有的工具分两类，都不解决这个问题：
+| 示例 | 可以查看 |
+| --- | --- |
+| [碳感知工作流调度（精读）](https://1fish4.github.io/paperatomy/examples/deep-cawosched.html) | 方法、实验设置和引用网络 |
+| [Attention Is All You Need（精读）](https://1fish4.github.io/paperatomy/examples/deep-attention.html) | Transformer 的方法拆解和原文依据 |
+| [基础模型资源效率（综述）](https://1fish4.github.io/paperatomy/examples/survey-resource-efficient.html) | 研究分类、论证链和开放问题 |
+| [基础模型资源效率（速读）](https://1fish4.github.io/paperatomy/examples/skim-resource-efficient.html) | 同一篇论文的轻量报告，便于对照两种模板 |
 
-| 类型 | 代表 | 缺什么 |
-|------|------|--------|
-| **和论文聊天** | ChatPDF、SciSpace、ExplainPaper | 一问一答没有骨架，回答不带出处 —— 你不知道它说的是论文的话还是它自己编的 |
-| **论文关系网络** | Connected Papers、ResearchRabbit | 给你一张相似论文的网，但不告诉你这篇本身讲了什么 |
-
-paperatomy 走第三条路：**按固定骨架把单篇论文拆开**。
-
-打开就是六块或十二块内容。每块都带「§章节 · 第几段 · 页码」与原文摘录（配中文译文），可以逐条核对；读完还有疑问，就在页面里直接追问。
+也可以下载 [示例目录中的 HTML](docs/examples)，双击打开单文件报告。
 
 ![综述报告效果](docs/images/report-survey.png)
 
 <sub>上图：一篇 35 页 ACM 综述的 `survey` 模板产出（节选）。每块底部是原文页码与摘录。</sub>
 
-## 与聊天式工具的四个区别
+## 本地工作台能做什么
 
-**1. 先给答案，再让你追问。** 报告先回答「读者一般会问什么」，打开即完整；
-剩下的疑问在页面里直接问（见下文「追问」），不用自己组织开场白。
+| 想做的事 | 工作台入口 |
+| --- | --- |
+| 精读或翻译一篇论文 | 上传 PDF 后选择速读、精读或综述模板。报告可核对原文依据，也可逐页查看中文译文。 |
+| 沿引用找下一篇论文 | 在文献网络点「查找开放全文」，核对来源后可下载到本机并加入当前合集。待读卡片可标记阅读状态、打开或更换 PDF。 |
+| 比较多篇论文 | 在「方法对比与复现」按问题对齐结论、实验条件、指标和基线。证据不足时可回查 PDF。 |
+| 写一篇带引用的综述 | 在「写文献综述」选论文和目标篇幅，左侧编辑，右侧预览整篇正文。项目可保存，Markdown 导出带引用。 |
+| 查作者代码 | 从论文里的链接定位公开仓库，查看许可证、当前提交和 README 中的复现线索。 |
 
-**2. 每句话有出处，细到段。** 每个板块都附 `§章节 · 第几段 · 页码 + 原文摘录`。
-出处不是模型自报的，是程序拿引文回原文匹配出来的。
-
-**3. 明确告诉你哪里不确定。** 低置信度打标记；**在原文里找不到原话的引文**
-打「未核实」标记，而不是混在正常证据里；材料被压缩过时会写「原文省略」。
-宁可标缺失，不要编。
-
-**4. 结构可计算。** 输出是标准 JSON，不是一段散文。可以拿去做对比、做统计、做多篇汇总。
+实时分析、全文翻译和 AI 写作使用工作台当前启用的模型。报告与 PDF 保存于本机，调用云模型时所需的论文文本会发送给所配置的服务商。
 
 ## 论证链：把这篇论文的推理演出来
 
@@ -167,7 +162,7 @@ paperatomy serve
 ```
 
 打开的是一个上传页：把 PDF 拖进去（支持一次多篇，排队逐篇分析），
-后台自动跑完整条流水线，完成后点开报告直接读、直接追问。论文和 key 都不离开本机。
+后台自动分析，完成后打开报告阅读和追问。Key 保存在本机配置中，并随模型请求用于服务商认证。
 
 工作台还是个**文献库**：报告卡片带论文首页封面，可星标收藏、按模板/关键词/合集筛选；
 右上角「诊断与修复」一键体检所有报告（页面完整性、缓存、待处理的 PDF），
@@ -315,10 +310,12 @@ PDF
 | **论证链抽取 + 校验（空链也合法）** | ✅ |
 | **可播放演示（逐步点亮 + 前后对照 + 数字滚动）** | ✅ |
 | 命令行（`templates` / `nodes` / `parse` / `extract` / `chain` / `render` / `config`） | ✅ |
-| 单元测试 | ✅ 173 项 |
-| 引用与相似论文网络（OpenAlex，节点 100% 可验证） | ✅ |
+| 自动化测试（Windows / macOS / Linux） | [测试记录](https://github.com/1fish4/paperatomy/actions/workflows/tests.yml) |
+| 引用与相似论文网络（OpenAlex 与 PDF 参考文献） | ✅ |
 | **工作台**（上传 / 文库封面 / 合集 / 批量分析 / 诊断与修复 / 回收站） | ✅ |
 | **多篇对比分析**（模型综合对比 + 逐板块对齐） | ✅ |
+| 引用论文全文检索、下载和待读管理 | ✅ |
+| 综述项目、篇幅选择、全文预览与引用导出 | ✅ |
 
 **实测**：一篇 35 页的 ACM 综述（*Resource-efficient Algorithms and Systems of Foundation Models*），
 解析 8 个章节全部正确，压缩后 155,700 → 89,090 字符（参考文献占 38%，已剔除），
@@ -331,7 +328,7 @@ PDF
 - **二期（已完成）**：论证链 —— 8 种节点类型 + 4 种图示 + 可播放前端
 - **三期（已完成）**：文献网络、多篇对比、工作台文献库
 - **四期（已完成）**：全文对照翻译、可命名模型配置与作者代码评估
-- **下一步**：把证据笔记接到带引用的主题综述
+- **五期（已完成）**：开放全文下载、阅读状态管理、结论补证和综述写作预览
 
 关于「为什么固定渲染、不固定叙事」，见 [docs/argument-chain.md](docs/argument-chain.md)。
 

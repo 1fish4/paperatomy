@@ -8,7 +8,7 @@
   body { font-family: 'Segoe UI', system-ui, sans-serif; max-width: 860px;
     margin: 0 auto; padding: 40px 20px 80px; color: #24303B;
     background: #FBFAF7; line-height: 1.75; }
-  h1 { font-size: 26px; margin: 0 0 6px; }
+  h1 { font-size: clamp(26px, 5vw, 38px); line-height: 1.25; margin: 0 0 10px; }
   .sub { color: #56616F; margin-bottom: 28px; }
   h2 { font-size: 18px; margin: 34px 0 12px; }
   .card { display: block; background: #fff; border: 1px solid #E7E2D8;
@@ -17,6 +17,7 @@
     transition: transform .25s ease, box-shadow .25s ease; }
   .card:hover { transform: translateY(-3px);
     box-shadow: 0 10px 26px rgba(36, 48, 59, .10); }
+  :focus-visible { outline: 2px solid #2E6F8E; outline-offset: 4px; }
   .tag { display: inline-block; background: rgba(46, 111, 142, .10);
     color: #2E6F8E; border-radius: 6px; padding: 2px 10px;
     font-size: 12px; font-weight: 600; margin-right: 10px; }
@@ -27,47 +28,51 @@
   code { background: #F0EDE5; border-radius: 5px; padding: 1px 7px;
     font-size: .92em; }
   a { color: #2E6F8E; }
+  .workbench { background: #EDF4F6; border: 1px solid #D4E1E6; border-radius: 14px;
+    margin-top: 28px; padding: 4px 20px 16px; }
+  .workbench h2 { margin-top: 14px; }
   .foot { margin-top: 44px; font-size: 13px; color: #56616F; }
 </style>
 </head>
 <body>
 <h1>paperatomy · 论文解剖</h1>
-<div class="sub">把一篇论文拆成一张能自己讲的结构图 —— 不是和它聊天，是让它自己交代清楚。</div>
+<p class="sub">阅读论文报告，沿引用关系找全文，用多篇论文的原文证据做对比和综述。</p>
 
-<h2>在线演示（打开即完整，无需登录、无需 key）</h2>
+<h2>在线报告示例</h2>
+<p>点开任一报告即可浏览，无需登录或 API Key。可以展开原文依据，逐步查看论证链，点选文献网络里的引用节点。</p>
 
 <a class="card" href="examples/deep-cawosched.html">
   <span class="tag">精读</span><b>Carbon-Aware Workflow Scheduling（ICPP 2025）</b>
-  <div class="d">12 板块全解剖 · 文献引用网络 · 论文图表按模块嵌入 · 论证链可播放</div>
+  <div class="d">读调度方法和实验设置，点文献网络查看这篇论文引用的研究。</div>
 </a>
 
 <a class="card" href="examples/deep-attention.html">
-  <span class="tag">精读</span><b>Attention Is All You Need（Transformer 开山之作）</b>
-  <div class="d">看看它怎么拆一篇你最熟悉的论文 —— 每块都带原文页码与摘录</div>
+  <span class="tag">精读</span><b>Attention Is All You Need</b>
+  <div class="d">查看 Transformer 的方法拆解、论证链和报告中的原文依据。</div>
 </a>
 
 <a class="card" href="examples/survey-resource-efficient.html">
   <span class="tag">综述</span><b>Resource-efficient Algorithms and Systems of Foundation Models（35 页综述）</b>
-  <div class="d">综述模板：抓住分类框架与开放问题，8 板块 + 论证链</div>
+  <div class="d">查看分类框架、论证链和开放问题，适合对照速读版。</div>
 </a>
 
 <a class="card" href="examples/skim-resource-efficient.html">
   <span class="tag">速读</span><b>同一篇综述的速读版</b>
-  <div class="d">5 分钟判断值不值得细读 —— 6 板块轻量骨架</div>
+  <div class="d">同一篇论文的六个速读板块，适合先确认研究范围。</div>
 </a>
 
-<h2>每份报告里有什么</h2>
-<ul>
-  <li><b>结构化解剖</b>：每个板块带「§章节 · 第几段 · 页码 + 原文摘录（中英对照）」，逐条可核对</li>
-  <li><b>论证链</b>：这篇论文自己的推理线 —— 问题 → 洞察 → 改动（前后对照）→ 机制 → 效果 → 代价，空链合法、数字必须真实</li>
-  <li><b>文献网络</b>：以本文为中心的引用网络，节点 100% 来自参考文献列表与 OpenAlex，没有编造的引用</li>
-  <li><b>图表嵌入</b>：论文原图按所属模块嵌进报告卡片（此演示为静态页，联网加载的图表解读在本地运行时可见）</li>
-</ul>
-
-<h2>想要完整体验？</h2>
-<p>在线演示是纯静态快照。本地跑 <code>paperatomy serve</code> 后打开报告，
-还有：页面内<b>追问</b>（只用这篇论文的材料回答）、<b>全文对照翻译</b>（逐页查看原页和中文译文）、
-<b>图表的模型解读与数据动图</b>、以及把任意 PDF 拖进去的<b>工作台</b>（文库 / 合集 / 批量分析 / 诊断修复）。</p>
+<section class="workbench" aria-labelledby="workbenchTitle">
+  <h2 id="workbenchTitle">在本地工作台继续</h2>
+  <ul>
+    <li>上传自己的 PDF，生成报告并逐页查看中文译文。</li>
+    <li>在引用节点点「查找开放全文」，下载到本机并加入合集。待读区可以更新阅读状态或更换 PDF。</li>
+    <li>选择多篇论文，按问题对比结论，或设置目标字数，在左侧编辑并在右侧实时预览综述正文。</li>
+    <li>从报告检查作者的公开代码仓库，查看许可证、提交和复现线索。</li>
+  </ul>
+  <p>下载项目后，Windows 双击 <code>启动工作台.cmd</code>。生成报告、翻译和 AI 写作前，请在工作台的「模型设置」中启用模型。</p>
+  <a href="https://github.com/1fish4/paperatomy#同学互评">GitHub 启动说明</a> ·
+  <a href="https://gitee.com/not-even-xianyu-can-handle-it/paperatomy">Gitee 镜像</a>
+</section>
 
 <div class="foot">
   <a href="https://github.com/1fish4/paperatomy">GitHub</a> ·
