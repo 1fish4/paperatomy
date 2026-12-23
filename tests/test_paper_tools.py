@@ -55,3 +55,30 @@ def test_preview_matches_archive(monkeypatch):
             assert z.read("main.tex").decode() == data["source"]
             assert "Evaluation" in data["source"]
             assert "pdf" not in data
+
+def test_reader_overview_and_samples(tmp_path, monkeypatch):
+    import base64
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((25,40),"Abstract")
+        page.insert_textbox((25,60,510,320),"We study scheduling [1]. " * 10)
+        doc.new_page().insert_text((25,40),"References\n[1] Smith. Scheduling.")
+        doc.save(tmp_path / "sample.pdf")
+    out = []
+    handler = SimpleNamespace(
+        state=SimpleNamespace(report_path=lambda _: tmp_path/"sample.html", pdf_dir=tmp_path),
+        _json=lambda data,*args: out.append(data),
+        _send=lambda code,data,mime: out.append(data))
+    handle(handler,dict(action="pages"))
+    assert len(out[-1]["pages"])==2
+    handle(handler,dict(action="page",page=2))
+    assert out[-1].startswith(b"\x89PNG")
+    monkeypatch.setattr("paperatomy.paper_tools.model",lambda prompt,data,cfg:data)
+    handle(handler,dict(action="overview"),True)
+    assert "Smith" in out[-1]["text"]
+    monkeypatch.setattr("shutil.which",lambda _:None)
+    for mode,phrase in [("original","We study scheduling"),("generic","Load shifting")]:
+        handle(handler,dict(action="preview",mode=mode))
+        assert phrase in out[-1]["source"]
+        with zipfile.ZipFile(io.BytesIO(base64.b64decode(out[-1]["blank"]))) as z:
+            assert phrase not in z.read("main.tex").decode()

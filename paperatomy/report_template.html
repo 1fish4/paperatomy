@@ -2965,9 +2965,13 @@
       document.getElementById("btnOrig").addEventListener("click",
         function () { toggle("orig"); });
       var tools = document.createElement("button");
-      tools.textContent = "引用解析 · LaTeX";
+      tools.textContent = "引用解析";
       tools.onclick = function () { location.href = "/paper-tools?file=" + encodeURIComponent(__PA_SERVE__.report); };
       btns.appendChild(tools);
+      var latex = document.createElement("button");
+      latex.textContent = "LaTeX 排版";
+      latex.onclick = function () { location.href = "/latex?file=" + encodeURIComponent(__PA_SERVE__.report); };
+      btns.appendChild(latex);
       document.getElementById("btnTranslate").addEventListener("click", function () {
         location.href = "/translation?file=" + encodeURIComponent(__PA_SERVE__.report);
       });

@@ -1,66 +1,27 @@
-<!doctype html><meta charset="utf-8"><title>引用解析与 LaTeX 模板</title>
-<style>body{margin:2% auto;width:94%;background:#f3f6f7;color:#173646;font:16px/1.65 system-ui}header,article,aside{background:white;padding:18px;border-radius:14px;margin:12px 0}button,input{font:inherit;padding:7px 12px;border:1px solid #bed1da;border-radius:8px;background:white;color:#156577;margin:4px;cursor:pointer}button:hover,button.on{background:#176375;color:white}main{display:grid;grid-template-columns:54% 1fr;gap:20px}img{width:100%;position:sticky;top:8px}aside{position:sticky;top:0;z-index:1}p{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#577380}@media(max-width:800px){main{display:block}img{max-height:45vh;object-fit:contain}}</style>
-<a id="back">← 返回报告</a>
-<header><b>LaTeX 模板</b>　<span id="spec"></span><br>
-<small>近似排版，字体、纵向边距和标题样式未还原。纯排版在本机生成，写作框架会将章节及前 16 页的部分文字发给当前模型。</small><br>
-<button id="plain">预览纯排版模板</button><button id="guide">预览排版＋写作框架</button><span id="msg"></span><section id="panel" hidden>
-<button id="download" style="background:#176375;color:white">下载这份工程 ZIP</button>
-<button onclick="document.getElementById('panel').hidden=true">收起预览</button>
-<details><summary style="cursor:pointer">查看 main.tex 源码与写作注释</summary><pre style="overflow:auto;max-height:45vh" id="source"></pre></details>
-<div style="background:#e5ecef;padding:18px"><div id="proof" style="container-type:inline-size;max-width:760px;margin:auto"></div></div></section></header>
-<h2>引用解析</h2>数字编号及作者年份 · 匹配结果请结合原文核对 · 点击页码查看高亮段落 · 联合引用按组解释
-<main><div><img id="page" alt="选择引用查看原页"></div><div><aside><input id="search" placeholder="编号、作者或标题"><span id="count"></span></aside><div id="results"></div></div></main>
-<script>
-const $=id=>document.getElementById(id), q='?file='+encodeURIComponent(new URLSearchParams(location.search).get('file')),url='/api/paper-tools'+q;
-$('back').href='/report'+q;
-async function request(action,post=false){
- const r=await fetch(url+action,{method:post?'POST':'GET'});
- if(!r.ok)throw Error((await r.json()).error||'请求失败');
- return r
-}
-function blob64(data,type){
- return new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type})
-}
-let pdfURL;
-function render(data){
- const l=data.layout,box=$('proof');
- box.replaceChildren();
- if(pdfURL)URL.revokeObjectURL(pdfURL);
- if(data.pdf){
-  const frame=document.createElement('iframe');
-  frame.title='本机编译 PDF';
-  pdfURL=URL.createObjectURL(blob64(data.pdf,'application/pdf'));
-  frame.src=pdfURL;frame.style='width:100%;height:70vh;border:0';box.append(frame);
-  $('msg').textContent='本机编译 PDF · 请核对后下载';
- }else{
-  $('msg').textContent=data.reason;
-  const sheet=document.createElement('div');
-  sheet.style='background:white;margin:auto;width:100%;box-sizing:border-box;min-height:'+100*l.height/l.width+'cqw;padding:'+10*l.height/l.width+'% '+100*l.margin/l.width+'%;font:'+100*l.size/l.width+'cqw/1.25 Georgia,serif;color:#171717';
-  const cols=document.createElement('div');
-  cols.style='column-count:'+l.columns+';column-gap:'+100*l.gap/l.width+'cqw';
-  sheet.innerHTML='<center style="font-size:2em">Your Paper Title</center><center style="margin:1em 0 2em">Author Name</center>';
-  cols.innerHTML='<center><b>Abstract</b></center><p>Replace this abstract.</p>';
-  let n=0;
-  for(const m of data.source.matchAll(/\\section\{([^}]*)\}/g)){
-   const title=document.createElement('h3');title.textContent=++n+'  '+m[1];cols.append(title,'Your text here.');
-  }
-  cols.insertAdjacentHTML('beforeend','<center style="break-inside:avoid;margin:2em 0"><div style="border:1px solid;width:80%;height:'+100*57/l.width+'cqw"></div>Figure 1: Example figure<br><br>Table 1: Example table<br>Method　　 Score<br>Example　　 0</center>Example citation [1].<h3>References</h3>[1] Example, A. Example Reference, 2025.');
-  sheet.append(cols);box.append(sheet);
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>引用解析</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef3f5;color:#173646;font:15px/1.65 system-ui}nav,.bar{display:flex;align-items:center;gap:10px;background:white;padding:10px 16px;flex-wrap:wrap}nav{border-bottom:1px solid #dbe4e6}nav b{font-size:19px}a{color:#176375;text-decoration:none}main{height:calc(100dvh - 56px);display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:14px;padding:14px}section{display:flex;flex-direction:column;min-height:0;border-radius:12px;overflow:hidden}aside,#pages{overflow:auto;overscroll-behavior:contain;position:relative}#pages{background:#dce5ea;flex:1}.sheet{position:relative;width:var(--width,100%);margin:0 auto 12px;background:white}.sheet img{width:100%;height:100%;display:block}.highlight{position:absolute;background:#f8ce393d;outline:2px solid #db9123;pointer-events:none}header,article,details{background:white;padding:16px;border-radius:12px;margin-bottom:10px}button,input,select{font:inherit;padding:6px 10px;border:1px solid #c8d8dc;border-radius:8px;background:white;color:#156577;max-width:100%}button,select,summary{cursor:pointer}button:hover,button.on,.primary{background:#176375;color:white}button:disabled{opacity:.55}#num{width:72px}p,pre{white-space:pre-wrap;overflow-wrap:anywhere}small,#msg{display:block;color:#55717e;margin:6px 0}summary{font-weight:600}.sticky{position:sticky;top:0;z-index:1}h3{margin:8px 0}#rank button{display:block;text-align:left;width:100%;margin:5px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#proof{container-type:inline-size}#source{max-height:45vh;overflow:auto}@media(max-width:850px){main{grid-template-columns:100%;grid-template-rows:44% 56%;gap:5px;padding:5px}.bar{padding:5px;gap:4px}button,input,select{padding:4px;font-size:13px}}
+</style>
+<nav><a id="back">← 返回报告</a>　<b>引用解析</b></nav>
+<main><section><div class="bar"><b>原文</b><button id="prev">‹</button><input aria-label="页码" id="num" type="number" min="1" value="1"><span id="total"></span><button id="next">›</button><select aria-label="缩放" id="zoom"><option value="100">适合宽度</option><option>75</option><option>125</option><option>150</option><option>200</option></select></div><div id="pages"></div></section><aside><details open><summary>引用总览 · <span id="stats"></span></summary><small>按出现次数列出前 10 篇，点击筛选。联合引用分别计入各文献。</small><div id="rank"></div>
+<button class="primary" id="overview">AI 评估关键文献与贡献</button><small>发送前 10 篇的条目及每篇最多 3 处上下文，范围限于当前论文。</small><p id="summary"></p></details>
+<div class="bar sticky"><input id="search" placeholder="编号、作者或标题"><button id="clear">全部</button><span id="count"></span></div><div id="results"></div></aside></main>
+<script>/*READER*/
+function show({pages,hits,refs}){
+ const jumpTo=reader(pages),counts=new Map(),answers=new Map();
+ for(const h of hits)for(const k of h.ids)counts.set(k,(counts.get(k)||0)+1);
+ $('stats').textContent=counts.size+' 篇 · '+hits.length+' 处';
+ for(const [k,n] of [...counts].sort((a,b)=>b[1]-a[1]).slice(0,10)){
+  const b=document.createElement('button');b.textContent=n+' 次 · ['+k+'] '+refs[k];b.title=b.textContent;
+  b.onclick=()=>{$('search').value=k;draw();$('search').scrollIntoView({block:'center'})};$('rank').append(b)
  }
- $('source').textContent=data.source;
- $('download').onclick=()=>{
-  const a=document.createElement('a');a.href=URL.createObjectURL(blob64(data.archive,'application/zip'));
-  a.download='paperatomy-template.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+ $('clear').onclick=()=>{$('search').value='';draw()};
+ $('overview').disabled=!hits.length;
+ $('overview').onclick=async function(){
+  this.disabled=true;$('summary').textContent='正在分析贡献与适用范围…';
+  try{$('summary').textContent=(await request('&action=overview',true)).text}
+  catch(e){$('summary').textContent=e.message}finally{this.disabled=false}
  };
- $('panel').hidden=false;
-}
-for(const id of ['plain','guide']) $(id).onclick=async()=>{
- $('plain').disabled=$('guide').disabled=true;$('panel').hidden=true;$('msg').textContent='正在生成预览…';
- try{render(await (await request(id==='plain'?'&action=preview':'&action=guide&preview=1',id==='guide')).json())}
- catch(e){$('msg').textContent=e.message}finally{$('plain').disabled=$('guide').disabled=false}
-};
-function show({layout:l,hits,refs}){
- $('spec').textContent=l.width+' × '+l.height+' bp · '+l.columns+' 栏 · '+l.size+' pt';
  function draw(){
  const term=$('search').value.trim().toLowerCase();let n=0;
  $('results').replaceChildren();
@@ -70,19 +31,19 @@ function show({layout:l,hits,refs}){
  const card=document.createElement('article');$('results').append(card);
  function add(tag,t){const el=document.createElement(tag);el.textContent=t;card.append(el);return el}
  const jump=add('button','第 '+h.page+' 页 · '+h.mark);
- jump.onclick=()=>{$('page').src=url+'&action=image&i='+i;document.querySelectorAll('.on').forEach(b=>b.classList.remove('on'));jump.classList.add('on')};
+ jump.onclick=()=>{jumpTo(h);document.querySelectorAll('.on').forEach(b=>b.classList.remove('on'));jump.classList.add('on')};
  if(!n++)jump.click();
  add('p',labels);const context=add('p','');
  const pos=h.context.indexOf(h.mark);
  if(pos<0)context.textContent=h.context;
  else{const mark=document.createElement('mark');mark.textContent=h.mark;context.append(h.context.slice(0,pos),mark,h.context.slice(pos+h.mark.length))}
- const btn=add('button','翻译并分析引用用途'),out=add('p','');
- btn.onclick=async()=>{btn.disabled=true;out.textContent='分析中…';try{out.textContent=(await (await request('&action=explain&i='+i,true)).json()).text}catch(e){out.textContent=e.message;btn.disabled=false}}
+ const btn=add('button','翻译 · 用途与贡献'),out=add('p','');
+ out.textContent=answers.get(i)||''; btn.onclick=async()=>{btn.disabled=true;out.textContent='分析中…';try{out.textContent=(await request('&action=explain&i='+i,true)).text;answers.set(i,out.textContent)}catch(e){out.textContent=e.message;btn.disabled=false}}
  });
  $('count').textContent=n+' 处';
- if(!n){$('page').removeAttribute('src');$('results').textContent=term?'没有匹配的引用':'没有匹配到文末条目的引用，请检查参考文献格式或 PDF 文字层。'}
+ if(!n){$('results').textContent=term?'没有匹配的引用':'没有匹配到文末条目的引用，请检查参考文献格式或 PDF 文字层。'}
  }
  $('search').oninput=draw;draw()
 }
-request('').then(r=>r.json()).then(show).catch(e=>$('results').textContent=e.message)
+request('').then(show).catch(e=>$('results').textContent=e.message)
 </script>

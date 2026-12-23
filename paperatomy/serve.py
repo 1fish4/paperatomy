@@ -1628,8 +1628,8 @@ class _Handler(BaseHTTPRequestHandler):
                   for k, v in (kv.split("=", 1) for kv in query.split("&")
                                if "=" in kv)}
 
-        if path == "/paper-tools" and self.workbench:
-            self._send(200, Path(__file__).with_name("paper_tools.html").read_bytes(), "text/html; charset=utf-8")
+        if path in ("/paper-tools","/latex") and self.workbench:
+            self._send(200, Path(__file__).with_name("latex.html" if path == "/latex" else "paper_tools.html").read_bytes().replace(b"/*READER*/",Path(__file__).with_name("reader.js").read_bytes()), "text/html; charset=utf-8")
             return
         if path == "/api/paper-tools" and self.workbench:
             from .paper_tools import handle
