@@ -82,3 +82,22 @@ def test_reader_overview_and_samples(tmp_path, monkeypatch):
         assert phrase in out[-1]["source"]
         with zipfile.ZipFile(io.BytesIO(base64.b64decode(out[-1]["blank"]))) as z:
             assert phrase not in z.read("main.tex").decode()
+
+def test_original_structure_and_clean_export():
+    from paperatomy.paper_tools import content, generate, layout
+    with fitz.open() as doc:
+        page = doc.new_page()
+        doc.set_metadata({"title":"Predictive Inference","author":"Chen Xu, Yao Xie"})
+        page.insert_text((60,100),"Abstract")
+        page.insert_text((60,130),"We present a sequential pre-\ndiction algorithm for time series.")
+        page.insert_text((60,200),"1. Introduction")
+        page.insert_text((60,230),"We study uncertainty in long sequences of observations. There")
+        page.insert_text((60,300),"Correspondence to: author@example.edu. School of Systems Engineering.")
+        page.insert_text((60,350),"need to be principled ways to quantify uncertainty in these models.")
+        sample=content(doc,"original")
+        assert "prediction" in sample["abstract"]
+        heading,body=sample["sections"][0]
+        assert heading=="Introduction" and "There need" in body and "School" not in body
+        with zipfile.ZipFile(io.BytesIO(generate(layout(doc),sample=sample))) as z:
+            tex=z.read("main.tex").decode()
+            assert "Chen Xu" in tex and "Excerpt from page" not in tex

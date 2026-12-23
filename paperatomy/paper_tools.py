@@ -143,35 +143,14 @@ def content(doc, mode):
                         ("Limitations", "The workload is illustrative. Real deployments require measurements across multiple traces, including sensitivity to prediction errors and unexpected changes in available capacity.")])
     if mode != "original":
         return None
-    title = (doc.metadata.get("title") or "").strip()
-    sections = []
-    found_abstract = False
-    for page in list_pages(doc):
-        for block in page.get_text("blocks"):
-            if block[6]:
-                continue
-            text = " ".join(block[4].split())
-            if not found_abstract and re.match(r"^abstract\b",text,re.I):
-                title = title or page_title(page,block[1])
-                found_abstract = True
-                sections.clear()
-                text = re.sub(r"^abstract[\s:—–.-]*","",text,flags=re.I)
-            if len(text) >= 145 and len(re.findall("[a-zA-Z]",text)) > 80:
-                sections.append(("Excerpt from page "+str(page.number+1),text[:700]))
-            if len(sections) >= 7 and (found_abstract or page.number >= 2):
-                break
-        if len(sections) >= 7 and (found_abstract or page.number >= 2):
-            break
-    if not sections:
-        return content(doc,"generic")
-    return dict(mode="original",title=title[:170] or "Paper excerpts",
-                abstract=sections[0][1],sections=sections[1:7],found_abstract=found_abstract)
+    from .template_structure import extract
+    return extract(doc,page_title) or content(doc,"generic")
 
 
 def literal(value):
     # Only text is allowed into the generated TeX body.
     import unicodedata
-    value = value.replace("–","-").replace("—","-").replace("’"," ")
+    value = value.replace("–","-").replace("—","-").replace("’","'")
     value = unicodedata.normalize("NFKD",value).encode("ascii","ignore").decode()
     return re.sub(r"[^A-Za-z0-9 .,;:!?()'/+=\[\]-]", " ", value)
 
@@ -217,8 +196,13 @@ def generate(info, guide=None, sample=None):
 \begin{abstract}Replace this abstract.\end{abstract}
 """ % dict(info,vertical=round(info["height"]*.1))
     tex = tex.replace("OPTIONS",options)
+    assets = sample.get("assets",{}) if sample else {}
+    if assets:
+        tex=tex.replace("\\title{","\\usepackage{graphicx}\n\\title{")
     if sample:
-        tex = tex.replace("Your Paper Title",literal(sample["title"])).replace("Author Name","Paperatomy Preview")
+        if not sample["abstract"]:
+            tex=tex.replace(r"\begin{abstract}Replace this abstract.\end{abstract}","")
+        tex = tex.replace("Your Paper Title",literal(sample["title"])).replace("Author Name",literal(sample.get("author") or "Paperatomy Preview"))
         tex = tex.replace("Replace this abstract.",literal(sample["abstract"]))
     topics = []
     if guide:
@@ -227,21 +211,31 @@ def generate(info, guide=None, sample=None):
                 title = re.sub(r"[^A-Za-z0-9 .,:-]", "", line.split("|")[0])[:90]
                 topics.append((title.strip() or "Section",line.replace("^"," ")))
     parts = sample["sections"] if sample else []
-    for i in range(max(len(topics),len(parts),2 if not topics and not parts else 0)):
+    for i in range(max(len(topics),len(parts),2 if not topics and not parts and not sample else 0)):
         if i < len(topics):
             heading, comment = topics[i]
             tex += "% " + comment + "\n"
         elif i < len(parts):
-            heading = parts[i][0]
+            heading = literal(parts[i][0])
         else:
             heading = ["Introduction","Methods"][i]
+        if i < len(parts) and sample["mode"]=="original":
+            heading=literal(parts[i][0])
         body = literal(parts[i][1]) if i < len(parts) else ""
         tex += "\\section{" + heading + "}\n" + body + "\n"
+        for kind,(_,section,page) in assets.items():
+            if i == next((j for j,pair in enumerate(parts) if pair[0]==section),len(parts)-1):
+                tex += ("\\begin{center}\n\\includegraphics[width=" +
+                        (".78" if kind=="equation" else ".98") + "\\linewidth]{" + kind +
+                        ".png}\\\\\n{\\small " + kind.title() + " from page " + str(page) +
+                        "}\n\\end{center}\n")
         if sample and sample["mode"]=="generic" and i == 1:
             tex += DEMO
     tex += "\\bibliographystyle{plain}\n\\bibliography{references}\n\\end{document}\n"
     out = io.BytesIO()
     with zipfile.ZipFile(out,"w") as z:
+        for kind,(png,_,_) in assets.items():
+            z.writestr(kind+".png",png)
         z.writestr("main.tex",tex)
         z.writestr("references.bib","@misc{example, title={Example Reference}, author={Example, A}, year={2025}}")
         z.writestr("README.txt","近似版式，非官方投稿模板。替换示例和文献。使用 pdfLaTeX → BibTeX → pdfLaTeX 两次。中文指导在 main.tex 的注释中。")
@@ -267,19 +261,27 @@ def preview(handler, info, guide=None, sample=None):
         tex = z.read("main.tex").decode()
         result = dict(found_abstract=bool(sample and sample.get("found_abstract")),mode=sample["mode"] if sample else "blank",
                       blank=base64.b64encode(generate(info,guide)).decode(),source=tex, layout=info, archive=base64.b64encode(archive).decode(),
-                      reason="本机未检测到 pdfLaTeX 和 BibTeX，当前显示近似排版。")
-        if shutil.which("pdflatex") and shutil.which("bibtex"):
+                      reason="未找到可用的 pdfLaTeX 或 Tectonic，当前为轻量预览。")
+        result["assets"]={k:base64.b64encode(png).decode() for k,(png,_,_) in (sample or {}).get("assets",{}).items()}
+        latex_path=shutil.which("pdflatex")
+        bib=shutil.which("bibtex")
+        tectonic=shutil.which("tectonic")
+        if (latex_path and (bib or "cite{example}" not in tex)) or tectonic:
             with tempfile.TemporaryDirectory() as folder:
-                for name in ("main.tex", "references.bib"):
+                for name in z.namelist():
                     Path(folder, name).write_bytes(z.read(name))
-                latex = ["pdflatex","-no-shell-escape","-interaction=batchmode","-halt-on-error","main.tex"]
+                latex = [latex_path,"-no-shell-escape","-interaction=batchmode","-halt-on-error","main.tex"]
                 try:
-                    for cmd in ((latex, ["bibtex","main"], latex, latex) if "cite{example}" in tex else (latex,latex)):
+                    if latex_path and (bib or "cite{example}" not in tex):
+                        commands=(latex,[bib,"main"],latex,latex) if "cite{example}" in tex else (latex,latex)
+                    else:
+                        commands=([tectonic,"--untrusted","--only-cached","main.tex"],)
+                    for cmd in commands:
                         subprocess.run(cmd, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL, timeout=20, check=True)
                     result["pdf"] = base64.b64encode(Path(folder,"main.pdf").read_bytes()).decode()
                 except (OSError, subprocess.SubprocessError):
-                    result["reason"] = "本机编译未完成，已切换到近似排版。请检查 TeX 依赖。"
+                    result["reason"] = "本机编译未完成，已切换到近似排版。请检查 TeX 依赖或 Tectonic 离线缓存。"
     return handler._json(result)
 
 

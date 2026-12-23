@@ -3,7 +3,7 @@
 *{box-sizing:border-box}body{margin:0;background:#eef3f5;color:#173646;font:15px/1.65 system-ui}nav,.bar{display:flex;align-items:center;gap:10px;background:white;padding:10px 16px;flex-wrap:wrap}nav{border-bottom:1px solid #dbe4e6}nav b{font-size:19px}a{color:#176375;text-decoration:none}main{height:calc(100dvh - 56px);display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:14px;padding:14px}section{display:flex;flex-direction:column;min-height:0;border-radius:12px;overflow:hidden}aside,#pages{overflow:auto;overscroll-behavior:contain;position:relative}#pages{background:#dce5ea;flex:1}.sheet{position:relative;width:var(--width,100%);margin:0 auto 12px;background:white}.sheet img{width:100%;height:100%;display:block}.highlight{position:absolute;background:#f8ce393d;outline:2px solid #db9123;pointer-events:none}header,article,details{background:white;padding:16px;border-radius:12px;margin-bottom:10px}button,input,select{font:inherit;padding:6px 10px;border:1px solid #c8d8dc;border-radius:8px;background:white;color:#156577;max-width:100%}button,select,summary{cursor:pointer}button:hover,button.on,.primary{background:#176375;color:white}button:disabled{opacity:.55}#num{width:72px}p,pre{white-space:pre-wrap;overflow-wrap:anywhere}small,#msg{display:block;color:#55717e;margin:6px 0}summary{font-weight:600}.sticky{position:sticky;top:0;z-index:1}h3{margin:8px 0}#rank button{display:block;text-align:left;width:100%;margin:5px 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#proof{container-type:inline-size}#source{max-height:45vh;overflow:auto}@media(max-width:850px){main{grid-template-columns:100%;grid-template-rows:44% 56%;gap:5px;padding:5px}.bar{padding:5px;gap:4px}button,input,select{padding:4px;font-size:13px}}
 </style>
 <nav><a id="back">← 返回报告</a>　<b>LaTeX 排版</b></nav>
-<main><section><div class="bar"><b>原文</b><button id="prev">‹</button><input aria-label="页码" id="num" type="number" min="1" value="1"><span id="total"></span><button id="next">›</button><select aria-label="缩放" id="zoom"><option value="100">适合宽度</option><option>75</option><option>125</option><option>150</option><option>200</option></select></div><div id="pages"></div></section><aside><header><b>预览内容</b>　<select id="mode"><option value="original">原论文片段</option><option value="generic">通用示例 · 模拟数据</option></select>
+<main><section><div class="bar"><b>原文</b><button id="prev">‹</button><input aria-label="页码" id="num" type="number" min="1" value="1"><span id="total"></span><button id="next">›</button><select aria-label="缩放" id="zoom"><option value="100">适合宽度</option><option>75</option><option>125</option><option>150</option><option>200</option></select></div><div id="pages"></div></section><aside><header><b>预览内容</b>　<select id="mode"><option value="original">原论文 · 结构还原</option><option value="generic">标准示例 · 模拟数据</option></select>
 <small id="spec"></small><button class="primary" id="plain">预览排版</button> <button id="guide">排版＋AI 写作框架</button>
 <small>纯排版本机生成。AI 框架会发送章节及前 16 页的部分文字，写作提示保存在源码注释中。</small>
 <span id="msg"></span><div id="panel" hidden><button id="download">保留内容下载</button> <button id="blank">下载空白模板</button></div></header>
@@ -25,20 +25,36 @@ function render(data){
   const sheet=document.createElement('div');
   sheet.style='background:white;min-height:'+100*l.height/l.width+'cqw;padding:'+10*l.height/l.width+'% '+100*l.margin/l.width+'%;font:'+100*l.size/l.width+'cqw/1.3 Georgia,serif;color:#171717;overflow-wrap:anywhere';
   const cols=document.createElement('div');
-  cols.style='column-count:'+l.columns+';column-gap:'+100*l.gap/l.width+'cqw;text-align:justify';
-  const title=document.createElement('center');title.style.fontSize='2em';title.textContent=data.source.match(/\\title\{([^}]*)/)[1];sheet.append(title);
-  sheet.insertAdjacentHTML('beforeend','<center style="margin:1em 0 2em">Paperatomy Preview</center>');
-  cols.innerHTML='<center><b>Abstract</b></center>';
-  cols.append(data.source.match(/\\begin\{abstract\}(.*?)\\end/)[1]);
+  cols.style='column-count:'+l.columns+';column-gap:'+100*l.gap/l.width+'cqw;text-align:left;hyphens:auto;line-height:1.42';
+  cols.lang='en';
+  const title=document.createElement('center');title.style.cssText='font-size:1.7em;text-wrap:balance;line-height:1.2;font-weight:600';title.textContent=data.source.match(/\\title\{([^}]*)/)[1];sheet.append(title);
+  const author=document.createElement('center');
+  author.style.margin='1em 0 2em';author.textContent=data.source.match(/\\author\{([^}]*)/)[1];sheet.append(author);
+  const summary=data.source.match(/\\begin\{abstract\}(.*?)\\end/);
+  if(summary){
+   const abstract=document.createElement('div');
+   abstract.style='margin:0 6% 1.4em;font-size:.96em';
+   abstract.innerHTML='<center style="margin-bottom:.6em"><b>Abstract</b></center>';
+   abstract.append(summary[1]);cols.append(abstract)
+  }
   let n=0;
-  for(const m of data.source.matchAll(/\\section\{([^}]*)\}\n([^\n]*)/g)){
-   const heading=document.createElement('h3');heading.textContent=++n+'  '+m[1];cols.append(heading,m[2]);
+  for(const m of data.source.matchAll(/\\section\{([^}]*)\}\n([^\n]*)([\s\S]*?)(?=\\section\{|$)/g)){
+   const heading=document.createElement('h3');heading.textContent=++n+'  '+m[1];heading.style='break-after:avoid;margin:1em 0 .45em;font-size:1.18em;line-height:1.2';
+   cols.append(heading,m[2]);
+   for(const asset of m[3].matchAll(/\{(figure|table|equation)\.png\}.*\n\{\\small ([^}]+)/g)){
+    const figure=document.createElement('figure'),img=new Image(),caption=document.createElement('figcaption');
+    figure.style='margin:1em 0;break-inside:avoid;text-align:center';
+    img.style='width:'+(asset[1]==='equation'?78:98)+'%;height:auto';
+    img.src='data:image/png;base64,'+data.assets[asset[1]];
+    caption.style.fontSize='.88em';caption.textContent=asset[2];
+    figure.append(img,caption);cols.append(figure)
+   }
    if(n===2&&data.mode==='generic')cols.insertAdjacentHTML('beforeend','<center style="margin:1em">P<sub>max</sub> = max<sub>t</sub> ∑<sub>i</sub> pᵢ xᵢₜ　(1)</center><b>Algorithm 1: Load shifting</b><ol><li>Sort by deadline.</li><li>Select the least loaded feasible slot.</li><li>Update available capacity.</li></ol><center style="break-inside:avoid">Immediate <span style="display:inline-block;background:#234;width:45%;height:.6em"></span><br>Flexible <span style="display:inline-block;background:#234;width:33.75%;height:.6em"></span><br>Figure 1: Peak load (synthetic).<br><br>Table 1: Illustrative results<hr>Policy　　 Peak　 Wait<br>Immediate　 8　 1<br>Flexible　　 6　 2<hr></center>Example citation [1].')
   }
   if(data.mode==='generic')cols.insertAdjacentHTML('beforeend','<h3>References</h3>[1] Example, A. Example Reference, 2025.');
   sheet.append(cols);box.append(sheet);
  }
- $('msg').textContent=($('mode').value!==data.mode?'未提取到可用英文段落，已改用通用示例。':data.mode==='original'?(data.found_abstract?'已识别摘要，以下为英文节选。':'未识别摘要，以首段节选试排。')+'特殊字符、图片和原有公式可能缺失。':'示例数据为模拟值。')+(data.pdf?'本机编译 PDF':data.reason);
+ $('msg').textContent=($('mode').value!==data.mode?'未提取到可用英文段落，已改用通用示例。':data.mode==='original'?(data.found_abstract?'已识别摘要，以下为英文节选。':'未识别摘要，仅展示正文节选。')+'图表及公式以原页截图节选，位置与字体为近似还原。':'示例数据为模拟值。')+(data.pdf?'本机编译 PDF':data.reason);
  $('source').textContent=data.source;
  for(const id of ['download','blank'])$(id).onclick=()=>{
   const a=document.createElement('a');a.href=URL.createObjectURL(blob64(id==='blank'?data.blank:data.archive,'application/zip'));
