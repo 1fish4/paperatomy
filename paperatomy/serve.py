@@ -1628,6 +1628,14 @@ class _Handler(BaseHTTPRequestHandler):
                   for k, v in (kv.split("=", 1) for kv in query.split("&")
                                if "=" in kv)}
 
+        if path == "/paper-tools" and self.workbench:
+            self._send(200, Path(__file__).with_name("paper_tools.html").read_bytes(), "text/html; charset=utf-8")
+            return
+        if path == "/api/paper-tools" and self.workbench:
+            from .paper_tools import handle
+            handle(self, params)
+            return
+
         if path in ("/", "/index.html"):
             page = self.workbench_html if self.workbench else self.html
             self._send(200, self._inject(page).encode("utf-8"),
@@ -1954,6 +1962,14 @@ class _Handler(BaseHTTPRequestHandler):
         params = {urllib.parse.unquote(k): urllib.parse.unquote(v)
                   for k, v in (kv.split("=", 1) for kv in query.split("&")
                                if "=" in kv)}
+
+        if path == "/api/paper-tools" and self.workbench:
+            if not self._same_origin() or not self.headers.get("Origin"):
+                self._json({"error": "请从工作台发起"}, 403)
+                return
+            from .paper_tools import handle
+            handle(self, params, True)
+            return
 
         if path in ("/api/review", "/api/review-projects", "/api/review-rewrite") and self.workbench:
             self._review_request(path)

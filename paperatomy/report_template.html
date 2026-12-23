@@ -1869,6 +1869,8 @@
   function networkSection() {
     var h = ['<section class="group" id="network" style="--gc:#4A9BBF">'];
     h.push('<div class="g-head"><h2>文献网络</h2><span class="count">引用关系 · OpenAlex 实录</span></div>');
+    if (window.__PA_SERVE__ && __PA_SERVE__.mode === "workbench" && __PA_SERVE__.pdf)
+      h.push('<a href="/paper-tools?file=' + encodeURIComponent(__PA_SERVE__.report) + '">查看本文引用位置与用途 →</a>');
     h.push('<div class="net-wrap">');
 
     var N = D.network;
@@ -2962,6 +2964,10 @@
       // 按钮绑定（v0.9.6 图表 v3 拼接时被误删，导致面板点不开——回归测试已锁）
       document.getElementById("btnOrig").addEventListener("click",
         function () { toggle("orig"); });
+      var tools = document.createElement("button");
+      tools.textContent = "引用解析 · LaTeX";
+      tools.onclick = function () { location.href = "/paper-tools?file=" + encodeURIComponent(__PA_SERVE__.report); };
+      btns.appendChild(tools);
       document.getElementById("btnTranslate").addEventListener("click", function () {
         location.href = "/translation?file=" + encodeURIComponent(__PA_SERVE__.report);
       });

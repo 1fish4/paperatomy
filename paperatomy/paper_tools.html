@@ -1,0 +1,46 @@
+<!doctype html><meta charset="utf-8"><title>引用解析与 LaTeX 模板</title>
+<style>body{margin:2% auto;width:94%;background:#f3f6f7;color:#173646;font:16px/1.65 system-ui}header,article,aside{background:white;padding:18px;border-radius:14px;margin:12px 0}button,input{font:inherit;padding:7px 12px;border:1px solid #bed1da;border-radius:8px;background:white;color:#156577;margin:4px;cursor:pointer}button:hover,button.on{background:#176375;color:white}main{display:grid;grid-template-columns:54% 1fr;gap:20px}img{width:100%;position:sticky;top:8px}aside{position:sticky;top:0;z-index:1}p{white-space:pre-wrap;overflow-wrap:anywhere}small{color:#577380}@media(max-width:800px){main{display:block}img{max-height:45vh;object-fit:contain}}</style>
+<a id="back">← 返回报告</a>
+<header><b>LaTeX 模板</b>　<span id="spec"></span><br>
+<small>近似排版，字体、纵向边距和标题样式未还原。纯排版在本机生成，写作框架会将章节及前 16 页的部分文字发给当前模型。</small><br>
+<button id="plain">下载纯排版模板</button><button id="guide">生成排版模板＋写作框架</button><span id="msg"></span></header>
+<h2>引用解析</h2>数字编号格式 · 点击页码查看高亮段落 · 联合引用按组解释
+<main><div><img id="page" alt="选择引用查看原页"></div><div><aside><input id="search" placeholder="编号、作者或标题"><span id="count"></span></aside><div id="results"></div></div></main>
+<script>
+const $=id=>document.getElementById(id), q='?file='+encodeURIComponent(new URLSearchParams(location.search).get('file')),url='/api/paper-tools'+q;
+$('back').href='/report'+q;
+async function request(action,post=false){
+ const r=await fetch(url+action,{method:post?'POST':'GET'});
+ if(!r.ok)throw Error((await r.json()).error||'请求失败');
+ return r
+}
+for(const id of ['plain','guide']) $(id).onclick=async function(){
+ this.disabled=true;$('msg').textContent='生成中…';
+ try{const r=await request('&action='+(id==='plain'?'template':'guide'),id==='guide');
+ const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='paperatomy-'+id+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);$('msg').textContent='已生成工程'}
+ catch(e){$('msg').textContent=e.message}finally{this.disabled=false}
+}
+function show({layout:l,hits,refs}){
+ $('spec').textContent=l.width+' × '+l.height+' bp · '+l.columns+' 栏 · '+l.size+' pt';
+ function draw(){
+ const term=$('search').value.trim().toLowerCase();let n=0;
+ $('results').replaceChildren();
+ hits.forEach((h,i)=>{
+ const labels=h.ids.map(k=>'['+k+'] '+(refs[k]||'未匹配到文末条目')).join('\n');
+ if(term && !(/^\d+$/.test(term)?h.ids.includes(term):labels.toLowerCase().includes(term)))return;
+ const card=document.createElement('article');$('results').append(card);
+ function add(tag,t){const el=document.createElement(tag);el.textContent=t;card.append(el);return el}
+ const jump=add('button','第 '+h.page+' 页 · '+h.mark);
+ jump.onclick=()=>{$('page').src=url+'&action=image&i='+i;document.querySelectorAll('.on').forEach(b=>b.classList.remove('on'));jump.classList.add('on')};
+ if(!n++)jump.click();
+ add('p',labels);add('p',h.context);
+ const btn=add('button','翻译并分析引用用途'),out=add('p','');
+ btn.onclick=async()=>{btn.disabled=true;out.textContent='分析中…';try{out.textContent=(await (await request('&action=explain&i='+i,true)).json()).text}catch(e){out.textContent=e.message;btn.disabled=false}}
+ });
+ $('count').textContent=n+' 处';
+ if(!n){$('page').removeAttribute('src');$('results').textContent=term?'没有匹配的引用':'未检测到数字引用。作者年份制、扫描件暂不支持。'}
+ }
+ $('search').oninput=draw;draw()
+}
+request('').then(r=>r.json()).then(show).catch(e=>$('results').textContent=e.message)
+</script>
