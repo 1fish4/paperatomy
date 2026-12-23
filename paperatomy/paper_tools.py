@@ -10,41 +10,96 @@ from .llm import chat
 MARK = re.compile(r"\[\s*(\d{1,4}(?:\s*[,;–—-]\s*\d{1,4})*)\s*\]")
 
 
+YEAR = r"(?:19|20)\d{2}[a-z]?"
+NAME = r"[A-ZÀ-ÖØ-Þ][^\W\d_]*(?:[-’'][^\W\d_]+)*"
+AUTHOR = re.compile(
+    rf"\b({NAME})(?:\s+(?:et al\.?|(?:and|&)\s+{NAME}))?"
+    rf"(?:,\s*|\s+\(\s*)({YEAR}(?:,\s*{YEAR})*)(?=[);,.\s]|$)"
+)
+ENTRY = re.compile(r"^(?:\[\s*(\d{1,3})\s*\]|(\d{1,3})\.(?:\s+|$))\s*(.*)")
+END = re.compile(r"^(?:[Aa]ppendix\b|[Ss]upplementary [Mm]aterial|[A-Z]\s+[A-Z][a-z]+(?: [A-Za-z]+){0,6}$)")
+
+
 def scan(doc):
-    refs, hits, headings = {}, [], []
+    refs, hits, headings, body, entries = {}, [], [], [], []
     bibliography = False
-    key = None
     for page in doc:
-        for block in page.get_text("blocks", sort=True):
+        # Preserve the PDF's text flow. Sorting by y interleaves adjacent columns.
+        for block in page.get_text("blocks"):
             if block[6]:
                 continue
             lines = []
             for line in block[4].splitlines():
                 line = line.strip()
-                if re.fullmatch(r"(?:(?:[IVX]+|\d+)\.?\s+)?(?:references|bibliography|参考文献)", line, re.I):
+                if re.fullmatch(r"(?:(?:[IVX]+|\d+)\.?\s*)?(?:references|bibliography|参考文献)", line.replace(" ",""), re.I):
                     bibliography = True
                     continue
+                if bibliography and END.match(line):
+                    bibliography = False
                 if bibliography:
-                    entry = re.match(r"^(?:\[(\d+)\]|(\d+)\.)\s*(.*)", line)
-                    if entry:
-                        key = entry[1] or entry[2]
-                        refs[key] = entry[3]
-                    elif key:
-                        refs[key] += " " + line
+                    entries.append(line)
                 else:
                     lines.append(line)
                     if re.match(r"^(?:[IVX]+\.|\d+(?:\.\d+)*\.?)\s+[A-Z]", line) and len(line)<95:
                         headings.append(line)
-            text = " ".join(lines)
-            for m in MARK.finditer(text):
-                nums = []
-                for part in re.split("[,;]", m[1]):
-                    ends = list(map(int, re.split("[–—-]", part)))
-                    if 0 <= ends[-1]-ends[0] <= 100:
-                        nums.extend(range(ends[0], ends[-1]+1))
-                hits.append(dict(page=page.number+1, mark=m[0], ids=list(map(str,dict.fromkeys(nums))),
-                                 context=text[max(0,m.start()-450):m.end()+450], box=block[:4]))
-    return dict(refs=refs, hits=hits, headings=headings[:60])
+            text = re.sub(r"(?<=[a-z])- (?=[a-z])", "", " ".join(lines))
+            if text:
+                body.append((page.number+1,block[:4],text))
+
+    key = None
+    bracketed = any(re.match(r"^\[\s*1\s*\]",line) for line in entries)
+    for line in entries:
+        entry = ENTRY.match(line)
+        if entry and (entry[1] or not bracketed):
+            number = entry[1] or entry[2]
+            if number not in refs and (number == "1" or str(int(number)-1) in refs or entry[1]):
+                key = number
+                refs[key] = entry[3]
+                continue
+        if key:
+            refs[key] += " " + line
+
+    # Match author/year against bibliography text, never fabricate a title.
+    catalog = " ".join(entries)
+    for page,box,text in body:
+        candidates = []
+        for m in MARK.finditer(text):
+            ids = []
+            for part in re.split("[,;]", m[1]):
+                ends = list(map(int, re.split("[–—-]", part)))
+                if not 0 < ends[0] <= ends[-1] <= ends[0]+100:
+                    ids = []
+                    break
+                ids.extend(map(str, range(ends[0], ends[-1]+1)))
+            before, after = text[:m.start()].rstrip(), text[m.end():].lstrip()
+            if not ids or not all(k in refs for k in ids):
+                continue
+            if (re.search(r"(?:[=∈∉≤≥<>×+\-*/∑∫]|interval|range|bounds?|domain)\s*(?:of|is|in|:)?$",before,re.I)):
+                continue
+            if re.match(r"[=∈≤≥×+*/^]",after) or re.search(r"\b[a-zA-Z]$",text[:m.start()]):
+                continue
+            if len(re.findall(r"[A-Za-z]{3,}|[\u4e00-\u9fff]",text)) < 1:
+                continue
+            candidates.append((m,list(dict.fromkeys(ids))))
+        for m in AUTHOR.finditer(text):
+            if not entries or m[1] in {"Figure","Table","Section","Equation"}:
+                continue
+            ids = []
+            for year in re.findall(YEAR,m[2]):
+                k = m[1]+" "+year
+                if k not in refs:
+                    pattern = rf"\b{re.escape(m[1])}\b(?:(?!{YEAR}).){{0,240}}?\b{year}\b[.,]\s+[^.]+(?:\.|$)"
+                    matches = re.findall(pattern,catalog)
+                    if len(matches)==1:
+                        refs[k] = "…"+matches[0]
+                if k in refs:
+                    ids.append(k)
+            if ids:
+                candidates.append((m,ids))
+        for m,ids in sorted(candidates,key=lambda x:x[0].start()):
+            hits.append(dict(page=page,mark=m[0],ids=ids,
+                             context=text[max(0,m.start()-450):m.end()+450],box=box))
+    return dict(refs=refs,hits=hits,headings=headings[:60])
 
 
 def layout(doc):
@@ -65,7 +120,7 @@ def layout(doc):
 def generate(info, guide=None):
     options = str(info["size"])+"pt"+(",twocolumn" if info["columns"]==2 else "")
     tex = r"""\documentclass[OPTIONS]{article}
-\usepackage[paperwidth=%(width)sbp,paperheight=%(height)sbp,hmargin=%(margin)sbp,vmargin=0.1\paperheight]{geometry}
+\usepackage[paperwidth=%(width)sbp,paperheight=%(height)sbp,hmargin=%(margin)sbp,vmargin=%(vertical)sbp]{geometry}
 \setlength{\columnsep}{%(gap)sbp}
 \title{Your Paper Title}
 \author{Author Name}
@@ -73,7 +128,7 @@ def generate(info, guide=None):
 \begin{document}
 \maketitle
 \begin{abstract}Replace this abstract.\end{abstract}
-""" % info
+""" % dict(info,vertical=round(info["height"]*.1))
     tex = tex.replace("OPTIONS",options)
     if guide:
         for line in guide.splitlines():
@@ -113,6 +168,33 @@ def model(prompt, data, cfg):
                  {"role":"user","content":data}],cfg).strip()
 
 
+def preview(handler, info, guide=None):
+    import base64
+    import shutil
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    archive = generate(info, guide)
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        tex = z.read("main.tex").decode()
+        result = dict(source=tex, layout=info, archive=base64.b64encode(archive).decode(),
+                      reason="本机未检测到 pdfLaTeX 和 BibTeX，当前显示近似排版。")
+        if shutil.which("pdflatex") and shutil.which("bibtex"):
+            with tempfile.TemporaryDirectory() as folder:
+                for name in ("main.tex", "references.bib"):
+                    Path(folder, name).write_bytes(z.read(name))
+                latex = ["pdflatex","-no-shell-escape","-interaction=batchmode","-halt-on-error","main.tex"]
+                try:
+                    for cmd in (latex, ["bibtex","main"], latex, latex):
+                        subprocess.run(cmd, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=20, check=True)
+                    result["pdf"] = base64.b64encode(Path(folder,"main.pdf").read_bytes()).decode()
+                except (OSError, subprocess.SubprocessError):
+                    result["reason"] = "本机编译未完成，已切换到近似排版。请检查 TeX 依赖。"
+    return handler._json(result)
+
+
 def handle(handler, params, post=False):
     report = handler.state.report_path(params.get("file",""))
     base = handler.state.pdf_dir.resolve()
@@ -123,6 +205,8 @@ def handle(handler, params, post=False):
     try:
         with fitz.open(pdf) as doc:
             info = layout(doc)
+            if action == "preview" and not post:
+                return preview(handler, info)
             if action == "template" and not post:
                 return handler._send(200,generate(info),"application/zip")
             data = scan(doc)
@@ -145,8 +229,10 @@ def handle(handler, params, post=False):
                 guide = model("根据章节和页面片段提炼可复用写作结构。每行严格为英文通用章节名|中文写作指导。说明论证和实验组织，不复制内容。", "\n".join(data["headings"])+sample,load_config())
                 if "|" not in guide:
                     raise ValueError("未获得有效章节，请重试")
+                if params.get("preview"):
+                    return preview(handler, info, guide)
                 return handler._send(200,generate(info,guide),"application/zip")
-            result = model("翻译上下文为中文，再说明指定引用的内容和用途。仅依据当前文章，不能验证被引全文。联合引用不可擅自拆分归因，证据不足请明确说明。", hit["mark"]+"\n"+hit["context"],load_config())
+            result = model("翻译上下文为中文，再说明指定引用的内容和用途。仅依据当前文章，不能验证被引全文。联合引用不可擅自拆分归因，证据不足请明确说明。", hit["mark"]+"\n"+hit["context"]+"\n文末条目或片段："+ "；".join(data["refs"][k][:500] for k in hit["ids"]),load_config())
             return handler._json({"text":result})
         handler._json({"error":"未知操作"},400)
     except Exception as exc:

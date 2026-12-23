@@ -3,8 +3,12 @@
 <a id="back">← 返回报告</a>
 <header><b>LaTeX 模板</b>　<span id="spec"></span><br>
 <small>近似排版，字体、纵向边距和标题样式未还原。纯排版在本机生成，写作框架会将章节及前 16 页的部分文字发给当前模型。</small><br>
-<button id="plain">下载纯排版模板</button><button id="guide">生成排版模板＋写作框架</button><span id="msg"></span></header>
-<h2>引用解析</h2>数字编号格式 · 点击页码查看高亮段落 · 联合引用按组解释
+<button id="plain">预览纯排版模板</button><button id="guide">预览排版＋写作框架</button><span id="msg"></span><section id="panel" hidden>
+<button id="download" style="background:#176375;color:white">下载这份工程 ZIP</button>
+<button onclick="document.getElementById('panel').hidden=true">收起预览</button>
+<details><summary style="cursor:pointer">查看 main.tex 源码与写作注释</summary><pre style="overflow:auto;max-height:45vh" id="source"></pre></details>
+<div style="background:#e5ecef;padding:18px"><div id="proof" style="container-type:inline-size;max-width:760px;margin:auto"></div></div></section></header>
+<h2>引用解析</h2>数字编号及作者年份 · 匹配结果请结合原文核对 · 点击页码查看高亮段落 · 联合引用按组解释
 <main><div><img id="page" alt="选择引用查看原页"></div><div><aside><input id="search" placeholder="编号、作者或标题"><span id="count"></span></aside><div id="results"></div></div></main>
 <script>
 const $=id=>document.getElementById(id), q='?file='+encodeURIComponent(new URLSearchParams(location.search).get('file')),url='/api/paper-tools'+q;
@@ -14,12 +18,47 @@ async function request(action,post=false){
  if(!r.ok)throw Error((await r.json()).error||'请求失败');
  return r
 }
-for(const id of ['plain','guide']) $(id).onclick=async function(){
- this.disabled=true;$('msg').textContent='生成中…';
- try{const r=await request('&action='+(id==='plain'?'template':'guide'),id==='guide');
- const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='paperatomy-'+id+'.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);$('msg').textContent='已生成工程'}
- catch(e){$('msg').textContent=e.message}finally{this.disabled=false}
+function blob64(data,type){
+ return new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type})
 }
+let pdfURL;
+function render(data){
+ const l=data.layout,box=$('proof');
+ box.replaceChildren();
+ if(pdfURL)URL.revokeObjectURL(pdfURL);
+ if(data.pdf){
+  const frame=document.createElement('iframe');
+  frame.title='本机编译 PDF';
+  pdfURL=URL.createObjectURL(blob64(data.pdf,'application/pdf'));
+  frame.src=pdfURL;frame.style='width:100%;height:70vh;border:0';box.append(frame);
+  $('msg').textContent='本机编译 PDF · 请核对后下载';
+ }else{
+  $('msg').textContent=data.reason;
+  const sheet=document.createElement('div');
+  sheet.style='background:white;margin:auto;width:100%;box-sizing:border-box;min-height:'+100*l.height/l.width+'cqw;padding:'+10*l.height/l.width+'% '+100*l.margin/l.width+'%;font:'+100*l.size/l.width+'cqw/1.25 Georgia,serif;color:#171717';
+  const cols=document.createElement('div');
+  cols.style='column-count:'+l.columns+';column-gap:'+100*l.gap/l.width+'cqw';
+  sheet.innerHTML='<center style="font-size:2em">Your Paper Title</center><center style="margin:1em 0 2em">Author Name</center>';
+  cols.innerHTML='<center><b>Abstract</b></center><p>Replace this abstract.</p>';
+  let n=0;
+  for(const m of data.source.matchAll(/\\section\{([^}]*)\}/g)){
+   const title=document.createElement('h3');title.textContent=++n+'  '+m[1];cols.append(title,'Your text here.');
+  }
+  cols.insertAdjacentHTML('beforeend','<center style="break-inside:avoid;margin:2em 0"><div style="border:1px solid;width:80%;height:'+100*57/l.width+'cqw"></div>Figure 1: Example figure<br><br>Table 1: Example table<br>Method　　 Score<br>Example　　 0</center>Example citation [1].<h3>References</h3>[1] Example, A. Example Reference, 2025.');
+  sheet.append(cols);box.append(sheet);
+ }
+ $('source').textContent=data.source;
+ $('download').onclick=()=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob64(data.archive,'application/zip'));
+  a.download='paperatomy-template.zip';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)
+ };
+ $('panel').hidden=false;
+}
+for(const id of ['plain','guide']) $(id).onclick=async()=>{
+ $('plain').disabled=$('guide').disabled=true;$('panel').hidden=true;$('msg').textContent='正在生成预览…';
+ try{render(await (await request(id==='plain'?'&action=preview':'&action=guide&preview=1',id==='guide')).json())}
+ catch(e){$('msg').textContent=e.message}finally{$('plain').disabled=$('guide').disabled=false}
+};
 function show({layout:l,hits,refs}){
  $('spec').textContent=l.width+' × '+l.height+' bp · '+l.columns+' 栏 · '+l.size+' pt';
  function draw(){
@@ -33,12 +72,15 @@ function show({layout:l,hits,refs}){
  const jump=add('button','第 '+h.page+' 页 · '+h.mark);
  jump.onclick=()=>{$('page').src=url+'&action=image&i='+i;document.querySelectorAll('.on').forEach(b=>b.classList.remove('on'));jump.classList.add('on')};
  if(!n++)jump.click();
- add('p',labels);add('p',h.context);
+ add('p',labels);const context=add('p','');
+ const pos=h.context.indexOf(h.mark);
+ if(pos<0)context.textContent=h.context;
+ else{const mark=document.createElement('mark');mark.textContent=h.mark;context.append(h.context.slice(0,pos),mark,h.context.slice(pos+h.mark.length))}
  const btn=add('button','翻译并分析引用用途'),out=add('p','');
  btn.onclick=async()=>{btn.disabled=true;out.textContent='分析中…';try{out.textContent=(await (await request('&action=explain&i='+i,true)).json()).text}catch(e){out.textContent=e.message;btn.disabled=false}}
  });
  $('count').textContent=n+' 处';
- if(!n){$('page').removeAttribute('src');$('results').textContent=term?'没有匹配的引用':'未检测到数字引用。作者年份制、扫描件暂不支持。'}
+ if(!n){$('page').removeAttribute('src');$('results').textContent=term?'没有匹配的引用':'没有匹配到文末条目的引用，请检查参考文献格式或 PDF 文字层。'}
  }
  $('search').oninput=draw;draw()
 }
